@@ -1,0 +1,357 @@
+#include <fstream>
+#include <iostream>
+#include <unordered_set>
+#include <algorithm>
+#include <vector>
+#include "alg/gpu_conf.h"
+#include "base/statistics.hpp"
+#include <boost/functional/hash.hpp>
+#include <boost/program_options.hpp>
+#include <string>
+#include <yaml-cpp/yaml.h>
+#include "base/location.hpp"
+#include "base/ts_state.hpp"
+#include "base/agent.hpp"
+#include "env/environment.hpp"
+#include "base/timer.hpp"
+#include "solver.hpp"
+#include "env/utils.hpp"
+
+void GPUMemoryLimitSetting() {
+  int device = 0;
+  cudaSetDevice(device);
+
+  cudaDeviceProp deviceProp;
+  cudaGetDeviceProperties(&deviceProp, device);
+
+  size_t memory_limit = static_cast<size_t>(16) * 1024 * 1024 * 1024;
+  cudaError_t status =
+      cudaDeviceSetLimit(cudaLimit::cudaLimitMallocHeapSize, memory_limit);
+  if (status != cudaSuccess) {
+    std::cerr << "Setting GPU Memory Error: " << cudaGetErrorString(status)
+              << std::endl;
+    return;
+  }
+
+  size_t limit;
+  status = cudaDeviceGetLimit(&limit, cudaLimit::cudaLimitMallocHeapSize);
+  if (status != cudaSuccess) {
+    std::cerr << "Setting GPU Memory Error: " << cudaGetErrorString(status)
+              << std::endl;
+    return;
+  }
+
+  std::cout << "Setting GPU Memory: " << (limit / (1024 * 1024 * 1024.0)) << " GB"
+            << std::endl;
+}
+
+bool IsAllowedValue(const std::string& value,
+                    const std::vector<std::string>& allowed) {
+  return std::find(allowed.begin(), allowed.end(), value) != allowed.end();
+}
+
+bool ValidateChoice(const std::string& name, const std::string& value,
+                    const std::vector<std::string>& allowed) {
+  if (IsAllowedValue(value, allowed)) {
+    return true;
+  }
+  std::cerr << name << " has unsupported value: " << value << std::endl;
+  std::cerr << "Allowed values:";
+  for (const auto& item : allowed) {
+    std::cerr << " " << item;
+  }
+  std::cerr << std::endl;
+  return false;
+}
+
+int main(int argc, char* argv[]) {
+  // GPUMemoryLimitSetting();
+
+  namespace po = boost::program_options;
+  po::options_description desc("Allowed options");
+  std::string inputFile;
+  std::string outputFile;
+  std::string alg_name = "gacbs";
+  float suboptimality = 1.5f;
+  size_t max_task_assignments = 1000000000u;
+  std::string cbsh2_heuristics;
+  std::string cbsh2_rectangle;
+  std::string cbsh2_corridor;
+  bool cbsh2_sipp = false;
+  bool cbsh2_prioritize_conflicts = true;
+  bool cbsh2_bypass = true;
+  bool cbsh2_disjoint_splitting = false;
+  bool cbsh2_mutex_reasoning = false;
+  bool cbsh2_target_reasoning = true;
+  double cbsh2_time_limit = -1.0;
+  int cbsh2_node_limit = -1;
+  int cbsh2_screen = -1;
+  int cbsh2_restarts = -1;
+  desc.add_options()("help", "produce help message")(
+      "input,i", po::value<std::string>(&inputFile)->required(),
+      "input file (YAML)")("output,o",
+                           po::value<std::string>(&outputFile)->required(),
+                           "output file (YAML)")(
+      "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
+      "algorithm: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
+      "cbsh2, cbsh2_sipp, cbsh2_basic")(
+      "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
+      "suboptimality bound for ECBS/ECBS-TA")(
+      "max-task-assignments", po::value<size_t>(&max_task_assignments)
+                                  ->default_value(1000000000u),
+      "maximum task assignments for CBS-TA/ECBS-TA")(
+      "cbsh2-heuristics", po::value<std::string>(&cbsh2_heuristics),
+      "CBSH2 high-level heuristic: Zero, CG, DG, WDG")(
+      "cbsh2-rectangle", po::value<std::string>(&cbsh2_rectangle),
+      "CBSH2 rectangle reasoning: None, R, RM, GR, Disjoint")(
+      "cbsh2-corridor", po::value<std::string>(&cbsh2_corridor),
+      "CBSH2 corridor reasoning: None, C, PC, STC, GC, Disjoint")(
+      "cbsh2-sipp", po::value<bool>(&cbsh2_sipp)->implicit_value(true),
+      "CBSH2 use SIPP low-level search: true/false")(
+      "cbsh2-prioritize-conflicts",
+      po::value<bool>(&cbsh2_prioritize_conflicts)->implicit_value(true),
+      "CBSH2 prioritize conflicts: true/false")(
+      "cbsh2-bypass", po::value<bool>(&cbsh2_bypass)->implicit_value(true),
+      "CBSH2 bypass: true/false")(
+      "cbsh2-disjoint-splitting",
+      po::value<bool>(&cbsh2_disjoint_splitting)->implicit_value(true),
+      "CBSH2 disjoint splitting: true/false")(
+      "cbsh2-mutex-reasoning",
+      po::value<bool>(&cbsh2_mutex_reasoning)->implicit_value(true),
+      "CBSH2 mutex reasoning: true/false")(
+      "cbsh2-target-reasoning",
+      po::value<bool>(&cbsh2_target_reasoning)->implicit_value(true),
+      "CBSH2 target reasoning: true/false")(
+      "cbsh2-time-limit", po::value<double>(&cbsh2_time_limit),
+      "CBSH2 internal time limit in seconds")(
+      "cbsh2-node-limit", po::value<int>(&cbsh2_node_limit),
+      "CBSH2 high-level node limit")(
+      "cbsh2-screen", po::value<int>(&cbsh2_screen),
+      "CBSH2 screen option: 0 none, 1 results, 2 verbose")(
+      "cbsh2-restarts", po::value<int>(&cbsh2_restarts),
+      "CBSH2 random restart count");
+
+  po::variables_map vm;
+  try {
+    po::store(po::parse_command_line(argc, argv, desc), vm);
+    po::notify(vm);
+
+    if (vm.count("help") != 0u) {
+      std::cout << desc << "\n";
+      return 0;
+    }
+  } catch (po::error& e) {
+    std::cerr << e.what() << std::endl << std::endl;
+    std::cerr << desc << std::endl;
+    return 1;
+  }
+
+  if (suboptimality < 1.0f) {
+    std::cerr << "suboptimality must be >= 1.0" << std::endl;
+    return 1;
+  }
+
+  if (vm.count("cbsh2-heuristics") != 0u &&
+      !ValidateChoice("cbsh2-heuristics", cbsh2_heuristics,
+                      {"Zero", "CG", "DG", "WDG"})) {
+    return 1;
+  }
+  if (vm.count("cbsh2-rectangle") != 0u &&
+      !ValidateChoice("cbsh2-rectangle", cbsh2_rectangle,
+                      {"None", "R", "RM", "GR", "Disjoint"})) {
+    return 1;
+  }
+  if (vm.count("cbsh2-corridor") != 0u &&
+      !ValidateChoice("cbsh2-corridor", cbsh2_corridor,
+                      {"None", "C", "PC", "STC", "GC", "Disjoint"})) {
+    return 1;
+  }
+  if (vm.count("cbsh2-time-limit") != 0u && cbsh2_time_limit <= 0.0) {
+    std::cerr << "cbsh2-time-limit must be > 0" << std::endl;
+    return 1;
+  }
+  if (vm.count("cbsh2-node-limit") != 0u && cbsh2_node_limit <= 0) {
+    std::cerr << "cbsh2-node-limit must be > 0" << std::endl;
+    return 1;
+  }
+  if (vm.count("cbsh2-screen") != 0u &&
+      (cbsh2_screen < 0 || cbsh2_screen > 2)) {
+    std::cerr << "cbsh2-screen must be 0, 1, or 2" << std::endl;
+    return 1;
+  }
+  if (vm.count("cbsh2-restarts") != 0u && cbsh2_restarts <= 0) {
+    std::cerr << "cbsh2-restarts must be > 0" << std::endl;
+    return 1;
+  }
+
+  cbsh2_adapter::RuntimeOptions cbsh2_options;
+  if (vm.count("cbsh2-heuristics") != 0u) {
+    cbsh2_options.heuristics = cbsh2_heuristics;
+  }
+  if (vm.count("cbsh2-rectangle") != 0u) {
+    cbsh2_options.rectangle_reasoning = cbsh2_rectangle;
+  }
+  if (vm.count("cbsh2-corridor") != 0u) {
+    cbsh2_options.corridor_reasoning = cbsh2_corridor;
+  }
+  if (vm.count("cbsh2-sipp") != 0u) {
+    cbsh2_options.use_sipp = cbsh2_sipp ? 1 : 0;
+  }
+  if (vm.count("cbsh2-prioritize-conflicts") != 0u) {
+    cbsh2_options.prioritize_conflicts =
+        cbsh2_prioritize_conflicts ? 1 : 0;
+  }
+  if (vm.count("cbsh2-bypass") != 0u) {
+    cbsh2_options.bypass = cbsh2_bypass ? 1 : 0;
+  }
+  if (vm.count("cbsh2-disjoint-splitting") != 0u) {
+    cbsh2_options.disjoint_splitting = cbsh2_disjoint_splitting ? 1 : 0;
+  }
+  if (vm.count("cbsh2-mutex-reasoning") != 0u) {
+    cbsh2_options.mutex_reasoning = cbsh2_mutex_reasoning ? 1 : 0;
+  }
+  if (vm.count("cbsh2-target-reasoning") != 0u) {
+    cbsh2_options.target_reasoning = cbsh2_target_reasoning ? 1 : 0;
+  }
+  if (vm.count("cbsh2-time-limit") != 0u) {
+    cbsh2_options.time_limit = cbsh2_time_limit;
+  }
+  if (vm.count("cbsh2-node-limit") != 0u) {
+    cbsh2_options.node_limit = cbsh2_node_limit;
+  }
+  if (vm.count("cbsh2-screen") != 0u) {
+    cbsh2_options.screen = cbsh2_screen;
+  }
+  if (vm.count("cbsh2-restarts") != 0u) {
+    cbsh2_options.restarts = cbsh2_restarts;
+  }
+
+  YAML::Node config = YAML::LoadFile(inputFile);
+  std::cout << "load success" << std::endl;
+  std::vector<Location> obstacles;
+  std::vector<Agent> agents;
+
+  const auto& dim = config["map"]["dimensions"];
+  int dimx = dim[0].as<int>();
+  int dimy = dim[1].as<int>();
+  for (const auto& node : config["map"]["obstacles"]) {
+    obstacles.emplace_back(Location(node[0].as<int>(), node[1].as<int>()));
+  }
+  for (const auto& node : config["agents"]) {
+    const auto& agent_name = node["name"];
+    const auto& start = node["start"];
+    const auto& goal = node["goal"];
+
+    auto start_loc = Location(start[0].as<int>(), start[1].as<int>());
+    Location goal_loc(0, 0);
+    std::vector<Location> potential_goals;
+    if (goal) {
+      goal_loc = Location(goal[0].as<int>(), goal[1].as<int>());
+    }
+    if (node["potentialGoals"]) {
+      for (const auto& item : node["potentialGoals"]) {
+        potential_goals.emplace_back(item[0].as<int>(), item[1].as<int>());
+      }
+    }
+    if (!goal && !potential_goals.empty()) {
+      goal_loc = potential_goals.front();
+    }
+    if (!goal && potential_goals.empty()) {
+      std::cerr << "Agent " << agent_name.as<std::string>()
+                << " has neither goal nor potentialGoals." << std::endl;
+      return 1;
+    }
+    if (potential_goals.empty()) {
+      potential_goals.push_back(goal_loc);
+    }
+    agents.emplace_back(Agent(agent_name.as<std::string>(), agents.size(),
+                              start_loc, goal_loc));
+    agents.back().potential_goals = potential_goals;
+  }
+
+  const Environment env(dimx, dimy, obstacles);
+  Solver solver(env, alg_name, suboptimality, max_task_assignments,
+                cbsh2_options);
+  if (!solver.init_succ()) {
+    std::cerr << "Unknown algorithm: " << alg_name
+              << ". Supported algorithms: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, "
+                 "sipp, simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic"
+              << std::endl;
+    return 1;
+  }
+  alg_name = solver.algorithm_name();
+  std::cout << "algorithm: " << alg_name << std::endl;
+
+  std::vector<std::vector<Location>> solutions;
+  Timer timer;
+  bool success = solver.Solve(agents, &solutions);
+  timer.Stop();
+  Conflict tmp_conflict;
+  if (Utils::GetFirstConflict(solutions, &tmp_conflict)) {
+    std::cout << "Find conflict in the solutions, check the code." << std::endl;
+    if (tmp_conflict.type == Conflict::Type::Vertex) {
+      printf("vertex_conflict: Agent %d and %d conflict at (%d, %d, %d)\n",
+             static_cast<int>(tmp_conflict.agent1),
+             static_cast<int>(tmp_conflict.agent2), tmp_conflict.time,
+             tmp_conflict.x1, tmp_conflict.y1);
+
+    } else {
+      printf(
+          "edge_conflict: Agent %d and %d conflict at (%d, %d, %d, %d, %d)\n",
+          static_cast<int>(tmp_conflict.agent1),
+          static_cast<int>(tmp_conflict.agent2), tmp_conflict.time,
+          tmp_conflict.x1, tmp_conflict.y1, tmp_conflict.x2, tmp_conflict.y2);
+    }
+    success = false;
+  }
+  if (success) {
+    std::cout << "Planning successful! " << std::endl;
+    int cost = 0;
+    int makespan = 0;
+    for (const auto& s : solutions) {
+      cost += Utils::GetCost(s);
+      makespan = std::max<int>(makespan, Utils::GetCost(s));
+    }
+
+    std::ofstream out(outputFile);
+    out << "method: " << alg_name << std::endl;
+    if (alg_name == "GACBS") {
+      out << "grid_dim: " << GRID_DIM << std::endl;
+      out << "block_dim: " << BLOCK_DIM << std::endl;
+    }
+    if (alg_name == "ECBS" || alg_name == "ECBS-TA") {
+      out << "suboptimality: " << suboptimality << std::endl;
+    }
+    if (alg_name == "CBS-TA" || alg_name == "ECBS-TA") {
+      out << "max_task_assignments: " << max_task_assignments << std::endl;
+    }
+    out << "statistics:" << std::endl;
+    out << "  cost: " << cost << std::endl;
+    out << "  makespan: " << makespan << std::endl;
+    out << "  runtime: " << timer.ElapsedSeconds() << std::endl;
+    if (alg_name == "GACBS") {
+      out << "  Part1: " << Statistics::GetInstance().initialize_time()
+          << std::endl;
+      out << "  Part2: " << Statistics::GetInstance().conflict_time()
+          << std::endl;
+      out << "  Part3: "
+          << Statistics::GetInstance().low_level_search_time() << std::endl;
+    }
+
+    out << "schedule:" << std::endl;
+    for (size_t a = 0; a < solutions.size(); ++a) {
+      out << "  " << agents[a].agent_name << ":" << std::endl;
+      for (int t = 0; t < makespan+1; t++) {
+        int id = std::min(static_cast<int>(solutions[a].size() - 1),
+                          static_cast<int>(t));
+        out << "    - x: " << solutions[a][id].x << std::endl
+            << "      y: " << solutions[a][id].y << std::endl
+            << "      t: " << t << std::endl;
+      }
+    }
+  } else {
+    std::cout << "Planning NOT successful!" << std::endl;
+  }
+  // cudaDeviceReset();
+  return 0;
+}

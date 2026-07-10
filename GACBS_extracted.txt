@@ -1,0 +1,886 @@
+===== PAGE 1 =====
+Machine Intelligence Research 22(4), August  2025, 641-654
+www.mi-research.net DOI: 10.1007/s11633-025-1568-y
+
+ GPU-accelerated Conflict-based Search for
+ Multi-agent Embodied Intelligence
+
+ Mingkai Tang  1          Ren Xin  2          Chao Fang  3          Yuanhang Li  4          Hongji Liu  2          Jin Wu  4
+
+ 1 Computer Science and Engineering, The Hong Kong University of Science and Technology, Hong Kong 999077, China
+
+ 2 Division of Emerging Interdisciplinary Areas, The Hong Kong University of Science and Technology, Hong Kong 999077, China
+
+ 3 Information and Communication Engineering, Nanjing University, Nanjing 210008, China
+
+ 4 Electronic and Computer Engineering, The Hong Kong University of Science and Technology, Hong Kong 999077, China
+
+Abstract:    Embodied  intelligence  applications,  such  as  autonomous  robotics  and  smart  transportation  systems,  require  efficient  co-
+ordination  of  multiple  agents  in  dynamic  environments.  A  critical  challenge  in  this  domain  is  the  multi-agent  pathfinding  (MAPF)  prob-
+lem,  which  ensures  that  agents  can  navigate  conflict-free  while  optimizing  their  paths.  Conflict-based  search  (CBS)  is  a  well-established
+two-level  solver  for  the  MAPF  problem.  However,  as  the  scale  of  the  problem  expands,  the  computation  time  becomes  a  significant  chal-
+lenge  for  the  implementation  of  CBS.  Previous  optimizations  have  mainly  focused  on  reducing  the  number  of  nodes  explored  by  the
+high-level  or  low-level  solver.  This  paper  takes  a  different  perspective  by  proposing  a  parallel  version  of  CBS,  namely  GPU-accelerated
+conflict-based  search  (GACBS),  which  significantly  exploits  the  parallel  computing  capabilities  of  GPU.  GACBS  employs  a  task  co-
+ordination  framework  to  enable  collaboration  between  the  high-level  and  low-level  solvers  with  lightweight  synchronous  operations.
+Moreover,  GACBS  leverages  a  parallel  low-level  solver,  called  GATSA,  to  efficiently  find  the  shortest  path  for  a  single  agent  under  con-
+straints.  Experimental  results  show  that  the  proposed  GACBS  significantly  outperforms  CPU-based  CBS,  with  the  maximum  speedup
+ratio reaching over 46.
+
+Keywords:   Conflict-based search (CBS), GPU parallel computing, multi-agent pathfinding (MAPF), multi-agent system, planning.
+
+Citation: M.  Tang,  R.  Xin,  C.  Fang,  Y.  Li,  H.  Liu,  J.  Wu.  GPU-accelerated  conflict-based  search  for  multi-agent  embodied
+intelligence.  Machine Intelligence Research, vol.22, no.4, pp.641–654, 2025.  http://doi.org/10.1007/s11633-025-1568-y
+
+1 Introduction cluding aircraft towing vehicles[7] , traffic management[8] ,
+ mail sortation[9] , and video games[10] .
+ In recent years, the field of embodied intelligence has In practice, the calculation time is the most signific-
+witnessed significant advancements, with applications ant bottleneck in solving MAPF problems. Optimal solv-
+ranging from autonomous robotics and smart transporta- ing of the MAPF problem has been proven to be NP-hard
+tion systems to interactive gaming and virtual agents[1–3] . in many settings, including general graphs[11, 12] , planar
+These systems rely on the ability to perceive, reason, and graphs[13] , and 2D grid graphs[14] , implying that the calcu-
+act within complex environments, often involving mul- lation time will grow exponentially with an increasing
+tiple agents that must coordinate their actions to achieve number of agents. Excessively long calculation time is un-
+shared goals. As the complexity and scale of these applic- acceptable in some practical applications. For example, if
+ations increase, the need for efficient coordination mech- the calculation time of the path of the delivery robot in a
+anisms becomes paramount[4–6] . One critical challenge in warehouse is too long, the throughput rate of the logist-
+this domain is the multi-agent pathfinding (MAPF) prob- ics system will decrease, resulting in economic losses.
+lem, which plays a vital role in ensuring that multiple Conflict-based search (CBS) is a prevalent two-level
+agents can navigate their environments without conflict solver for addressing the MAPF problem. The high-level
+while optimizing their paths. The solver of the MAPF solver constructs a constraint tree (CT) to assign time-
+ problem has been widely used in diverse applications, in- space constraints for each agent to avoid collisions, and
+ Research Article the low-level solver calculates a path under these con-
+ Special Issue on Embodied Intelligence straints, including both the vertex constraints and edge
+ Manuscript  received  on  December  31,  2024;  accepted  on  June  3,constraints. Prior arts mainly enable efficient CBS by re-
+2025
+ Recommended by Associate Editor Long Cheng ducing the number of nodes explored by the high-
+ Colored  figures  are  available  in  the  online  version  at  https://link.level[15, 16] or low-level solver[17] . Beyond the above tech-
+springer.com/journal/11633 niques, to improve the efficiency of time-consuming al-
+ ©  Institute  of  Automation,  Chinese  Academy  of  Sciences and
+Springer-Verlag GmbH Germany, part of Springer Nature 2025 gorithms, GPU-acceleration has been a promising ap-
+
+===== PAGE 2 =====
+642 Machine Intelligence Research 22(4), August 2025
+
+proach in recent years[18–20] . However, there has been no solver by pruning redundant moves. This paper provides
+research exploring GPU-acceleration specifically for CBS another angle to improve the efficiency of CBS by per-
+computing. This paper takes a new perspective to im- forming parallel computing on a GPU. The main focus of
+prove the computational efficiency of CBS by signific- this paper is to explore the efficient implementation of
+antly exploiting the parallel computing capabilities of the the CBS algorithm on GPU, which is orthogonal to most
+GPU. newly proposed techniques on CBS, i.e., most of them
+ The deployment of GPU acceleration for the CBS al- could also enjoy GPU acceleration. Enabling GPU accel-
+gorithm presents several challenges. First, the CBS al- eration with these techniques will be considered in our fu-
+gorithm is a two-level structure with a high degree of ture work.
+coupling, which complicates the decomposition of the GPU acceleration in pathfinding tasks. GPU ac-
+computation process into components with low data de- celeration plays an important role in pathfinding tasks.
+pendency. This decomposition is crucial for effective par- For instance, a parallel breadth-first search employing a
+allel computation. Second, the synchronous operations three-layer kernel arrangement strategy was proposed in
+among different components must be lightweight, as [22]. In [23], a variant of the A* algorithm is presented,
+heavy synchronous operations can significantly limit the enabling the acceleration of individual agents′ search
+parallel capabilities of the GPU. Third, a concurrent through a highly parallelized approach. However, these
+pathfinding solver for single-agent must be developed works only focus on single-agent pathfinding (SAPF)
+within the CBS algorithm. This solver should work in co- problems. The multi-agent A* search algorithms[24, 25] ad-
+operation with the high-level solver while considering the dress the problem of finding the shortest path in a graph
+relevant constraints. for many agents, while these approaches do not consider
+ In this work, we propose the GPU-accelerated con- conflicts between different agents, which may result in
+flict-based search, namely GACBS, to significantly im- safety hazards. To the best of our knowledge, our pro-
+prove the computational performance of the CBS by effi- posed method is the first to enable GPU acceleration on
+ciently leveraging GPU parallelism. GACBS utilizes the the MAPF problem, which needs to consider conflicts
+task coordination framework (TCF) to facilitate coopera- between different agents.
+tion between two-level solvers with lightweight synchron-
+ous operations based on the observation that the expan- 3 Problem formulation
+sion of different CT nodes is independent once the con- The MAPF problem is defined on a graph with(V,E)
+straints are determined. For the low-level solver of n agents, denoted as . Each agentA ={a0,a1,···,an− 1}
+GACBS, the GPU-accelerated time-space A* (GATSA) ai has a designated start node and a goal node . Atsi gi
+algorithm is proposed to compute the optimal path for an every time step, every agent has the option to either re-
+individual agent under constraints concurrently. In addi- main in the current node or traverse to one of the neigh-
+tion, we conduct experimental evaluations to demon- boring nodes. Let represent the set of possibleN(vi)
+strate the effectiveness and efficiency of the GACBS al- nodes that an agent can occupy in the next time step
+gorithm. Our experimental results indicate that GACBS when it is currently located at node , e.g., vi N(vi) =
+significantly outperforms CPU-based CBS with a maxim- {vi}∪{u|(vi,u)∈ E}, where denotes the adjacentu
+al speedup ratio of over 46. To the best of our knowledge, vertex of .vi
+GACBS is the first work to parallelize the solver for the The objective of the MAPF problem is to determine a
+MAPF problem on the GPU, considering the conflict set of collision-free paths for each agent, starting from
+between different agents. their respective start nodes and ending at their goal
+2 Related work nodes. The primary aim is to minimize the total cost of
+ all the paths. The path of agent can be denoted asi
+ CBS developments. CBS is a popular algorithm for Π i = (vi0,vi1,···,vic(Π i)), where , , andvi0 = sivici(Π i) = gi
+solving the MAPF problem[21] . Several variants of CBS for every in the range , . Thej[0,c(Π i))vij+1∈ N(vij)
+have been proposed to improve its computing efficiency, variable represents the time step of reaching thec(Π i)
+which can be roughly divided into two categories. The goal without movement. The path cost of the agent isai
+first category is to reduce the node number of the high- defined the same as , and the path cost of all agentsc(Π i)
+level solver. For example, the symmetry breaking CBS al- is defined as the sum of their path costs.
+gorithm[15] and the mutex-propagation CBS algori- In a collision-free path set, no two agents can occupy
+thm[16] reduce the number of high-level solver nodes the same node (vertex conflict) or traverse the same edge
+through the integration of multiple constraints into a (edge conflict) at the same time step. It is assumed that
+novel consolidated constraint in some complex scenarios. once each agent has completed its designated path, it will
+The second category is to reduce the node numbers of the remain at its goal node without incurring additional costs
+low-level solver. The CBS algorithm with temporal jump until all agents have successfully reached their respective
+point search[17] reduces the node number of the low-level goal nodes.
+
+===== PAGE 3 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 643
+4 Preliminary: Conflict-base search 12) 　　if is thenFNone
+ 13) 　　　　r eturn N.paths
+ The CBS algorithm[21] is a well-established method for 14) 　　end if
+solving the MAPF problem. It comprises a high-level 15) 　　 build constraints from C← F
+solver and a low-level solver. The high-level solver is re- 16) 　　f or constraint in doc = (a,t,v)/(a,t,vi,vj)C
+sponsible for constructing a CT that ensures conflict 17) 　　　　 new nodeP←
+avoidance among various agents. The low-level solver is 18) 　　　　 P.cons←N.cons∪c
+tasked with calculating the path of an agent while adher- 19) 　　　　 ( )P.paths[a]←CBSlowa,P.cons
+ing to specified constraints. Within the CT, each node 20) 　　　　if is not thenP.paths[a]null
+maintains information about the constraint set, the path 21) 　　　　　　 P.cost←CalculateCost(P.paths)
+of each agent, and the total cost. 22) 　　　　　　 { }OPEN←OPEN∪P
+ Two distinct categories of constraints are considered 23) 　　　　end if
+in the CBS algorithm. The vertex constraint is denoted 24) 　　end for
+as , indicating that agent is prohibited from(ai,t,v)ai 25) end while
+occupying vertex at the time step . The edge con-vt 26) r eturn null
+straint is denoted as , indicating that the agent(ai,t,v,u) The CBS algorithm operates sequentially, which aligns
+ai is not allowed to move from vertex to vertex atv u with the properties of the CPU. To date, research on
+the time step .t GPU parallelization for CBS has not been conducted,
+ The pseudocode of the CBS algorithm is presented in which limits its ability to leverage the enhanced computa-
+Algorithm 1. At the beginning of the high-level solver, a tional performance provided by GPU architectures. This
+root node is constructed by calling the low-level solver to work bridges this research gap through GACBS, which
+calculate the shortest path for each agent with an empty incorporates several techniques for parallelizing high-
+constraint set (Lines 1–6). The low-level solver is imple- density computing components, such as the collision
+mented using the A* algorithm[26] , which calculates the checking and the low-level solver. Additionally, GACBS
+shortest path for an agent′ s start node to its goal node introduces the TCF to aid in managing the control flow
+while considering constraints. A heap data structure is among the various components, aligning with the charac-
+employed to maintain the node with the lowest cost, de- teristics of GPU architectures.
+noted as . During each iteration, the node withOPEN
+the lowest cost is extracted from the heap and sub- 5 GPU-accelerated conflict-based
+sequently examined for any potential conflicts among dif- search
+ferent agents (Lines 9–11). If no conflict is detected, the
+optimal solution is identified and the algorithm returns We present GACBS, a parallel processing algorithm
+the paths stored in the node (Lines 12–14). Conversely, if that leverages a two-level solver to significantly boost
+a conflict is found, two child nodes are created by duplic- CBS efficiency through GPU acceleration. GACBS integ-
+ating all data from the parent node (Line 17). Addition- rates three core components: the TCF, high-level solver,
+ally, two constraints are generated based on the earliest and low-level solver. The TCF facilitates inter-solver
+conflict and put into each of the child nodes (Line 18). communication, while the high-level solver constructs the
+The low-level solver is then called to re-plan the path of CT and generates the task list. Notably, the proposed
+the agent, considering the updated set of constraints for parallel GATSA algorithm serves as the low-level solver,
+each child node (Line 19). If the new path is successfully determining optimal paths for agents based on assigned
+discovered, the child node is added to the heap (Lines tasks. This framework efficiently tackles the challenges of
+20–23). Following these steps, the algorithm proceeds to MAPF problems on GPU acceleration.
+the next iteration.
+Algorithm 1. CBShigh 5.1 Task coordination framework
+Input: Agents , graph A G
+1) new nodeR← In GPU programming, the time-consuming synchron-
+2) R.cons←∅ ous operations between different thread blocks often serve
+3) f or each agent in doaA as the bottleneck for the entire parallel algorithm, posing
+4) 　　 R.paths[a]←CBSlow(a,∅) a significant challenge to efficiency improvement. In ba-
+5) e nd for sic CBS, it is observed that the low-level search of differ-
+6) calculate the SOC of R.cost←R.paths ent CT nodes can be independently computed once the
+7) { }OPEN←R constraints are determined. It is beneficial to perform the
+8) while doOPEN̸=∅ low-level search of a CT node to a single thread block
+9)   　　 minimum cost node from N← OPEN and only use the threads in the thread block for the cal-
+10) 　　 OPEN←OPEN\{N} culation. Based on this idea, we propose the TCF to facil-
+11) 　　 the earliest collision in F←N itate coordination between the high-level and low-level
+
+===== PAGE 4 =====
+644 Machine Intelligence Research 22(4), August 2025
+
+solvers with lightweight synchronous operations. other task statuses.
+ In the framework, a data structure, called task, is When a CT node is constructed in the high-level solv-
+defined to encapsulate the information associated with er, it needs to resolve one (on the non-root node) or mul-
+solving an SAPF problem under specified constraints. As tiple (on the root node) SAPF problems. The informa-
+shown in Figs. 1 and 2, the task is composed of the task tion of an SAPF problem is encapsulated in a task, and
+information and the planning context. The task informa- multiple tasks collectively form a task list. When the low-
+tion contains all information that both the high-level and level solver is executed, it will concurrently compute the
+low-level solvers need to access, such as task status, problem indicated by the tasks in the task list. Each task
+agent, constraints on the agent, corresponding CT node is assigned to a thread block, and the threads in the
+IDs, and resulting path. The planning context includes all thread block cooperate to compute the resulting path of
+data the low-level solver uses, which will be introduced in the task, as illustrated in Fig. 1 . When the tasks for the
+Section 5.3. required paths in a CT node are completed, the low-level
+ There are four possible task statuses: IDLE (the task solver will pause, even though other tasks are not fin-
+is idle), SCHEDULED (the task information has just ished. The resulting paths will be filled into the corres-
+been set, but the planning context has not yet been ini- ponding CT node, and the growth of CT continues. After
+tialized), WORKING (both the task information and the the finished tasks are reset for a new CT node (if pos-
+planning context have been initialized, and the calcula- sible), the low-level solver will continue.
+tion have not been finished), and COMPLETED (the cal- During the low-level search, the only explicit syn-
+culation has been finished). When the task status is chronous operations between different thread blocks are
+IDLE, the task is referred to as an idle task. So as the to check if some other thread blocks have been com-
+
+ High-level solver Task Low-level solver
+ a coordination ThreadBlock#g-1
+ Initialization Threadframework…
+ Task list
+ Task#n-1 1 2 3 4 5block#0
+ … Thread Extract Expand DeduplicateCompact
+ b Task#0 PushBack
+ Allocation Task information #0
+ planning context Heap#0 Heap#0
+
+ Thread
+ c #1
+ Termination Task list Heap#1 Heap#1
+ Task#g-1… Thread
+ Task#0 #2
+ d Task information Heap#2 Heap#2
+ planning context
+ Calculation
+ Thread … … … …
+ #b-1
+ e Heap#b-1 Heap#b-1
+ Filling
+
+Fig. 1     The  data  flow  of  GACBS.  Let   andg    representb  the  number  of  thread  blocks  in  a  thread  grid  and  the  number  of  threads  in  a
+thread  block,  respectively.  Let    denoten  the  number  of  agents.  The  IDs  of  the  elements  in  a  list  are  formatted  as  # ,  wherei    representsi
+the ID. For example, the IDs may appear as Task #0, Thread Block #0, and Thread #0.
+
+ NodeID: 0 Task list
+ Graph Constraint tree Con: ϕ Cost: 7 Task 0
+ a0: A B C D State: WORKING
+ A s1, g 1 Paths: Agent: a1
+ a1: E D C B A Con: {3, C} Task
+ information
+ NodeID: 1 NodeID: 2 CT Node ID: 2
+ B Con: {(a 0, 3,C)}Cost: 8 Cost: ? Path: ?Con: {(a 1, 3,C)}Planning
+ … context
+ C Paths: a0: A A B C Da1: E D C B A Paths: a0: A B C Da1: ? Task 1
+ g0 NodeID: 3 NodeID: 4 State: SCHEDULED
+ D F Agent: a0 Task
+ Con: {(a 0, 3, C),Cost: ? Cost: ?Con: {(a 0, 3, C),Con: {(3, C), (3, B→C)}information
+ (a 0, 3, B→C)} (a 1, 3, B→C)} buf CT Node ID: 3
+ E s1 Paths: Paths:a0: ?a0: A A B C D Path: ? Planning
+ a1: E D C B A a1: ? … context
+
+Fig. 2     A  snapshot  of  the  high-level  solver  of  GACBS.  The  graph  for  the  MAPF  problem  is  shown  on  the  left,  with  agent   targetinga0
+from  vertex    to    andAD  agent    froma1  vertex    to  .  TheEA  center  part  displays  the  constraint  tree.  The “ con”  is  short  for  constraints,
+and  the “ ?”  represents  the  element  that  has  not  been  calculated.  Nodes  2  and  3  are  assigned  to  the  task  list,  and  the    pointerbuf  points  to
+node 4. The task list is shown on the right.
+
+===== PAGE 5 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 645
+
+pleted. An alternative implementation (the MixCBS in tasks at once. This mechanism effectively utilizes GPU
+the Experiment) of the cooperation between two-level computing resources, enabling all thread blocks to per-
+solvers is to use all thread blocks to solve one SAPF form efficient calculations and avoid idle time during the
+problem in one iteration, which involves heavy synchron- ⓓ Calculation stage.
+ous operations to complete the search. In contrast, our The pseudocode of the high-level solver is presented in
+framework only needs lightweight synchronous opera- Algorithm 2. Two hyperparameters, and ,gDim bDim
+tions between different thread blocks, which can greatly are used to specify the number of thread blocks in a
+improve computational efficiency. The following two sub- thread grid and the number of threads in a thread block.
+sections will provide detailed information on the two-level All functions in the algorithm pseudocode in this paper
+solvers adapted to the framework. assume that the parameters are passed by reference,
+5.2 High-level solver meaning that any changes made to the variable within
+ the function will be reflected in the value of the corres-
+ The high-level solver calculates the optimal solution ponding parameter variable outside the function.
+by gradually adding constraints during CT growth. We Algorithm 2. High-level solver
+divide each CT node into one of two categories. A CT Input: Agent set , graph , the number of threadAG
+node is said to be incomplete if at least one path in the blocks in a thread grid , the number of threads in agDim
+node has not finished computing; otherwise, it is said to thread block bDim
+be complete. As shown in Fig. 1, the high-level solver of // (a) Initialization
+the GACBS algorithm can mainly be divided into five 1) task_l ist← ConstructInitializationTask(A)
+distinct stages: ⓐ Initialization, ⓑ Allocation, ⓒ Ter- 2) GATSA(task_list, 1)
+mination, ⓓ Calculation, and ⓔ Filling. During these 3) heap←{ConstructRootNode(task_list )}
+stages, a heap data structure is utilized to maintain min- 4) , buf← nullbest_n ode← null
+imal-cost complete CT leaf nodes. 5) task_l ist← ConstructIdleTask(gDim)
+ The CT root node is built in the ⓐ Initialization 6) while doTrue
+stage. During the process, a task list is created to calcu- // (b) Allocation
+late the path of each agent from its start node to the goal 7) 　　 Allocation(task_list,heap,best_node,buf )
+node without considering the existence of other agents. // ( c) Termination
+The low-level solver executes until all tasks are com- 8) 　　if thenTerminationCheck(task_list )
+pleted. The resulting paths of all tasks are extracted to 9) 　  　　　if thenbest_n ode = null
+form the CT root node. 10) 　　　　　　return null
+ The following four stages run iteratively. In the ⓑ Al- 11) 　　　　e lse
+location stage, the minimal-cost node is popped from the 12) 　　　　　　return best_n ode.paths
+heap. If a conflict is detected in this node, two child 13) 　　　　e nd if
+nodes are created, each with a newly added constraint. 14) 　　end if
+We try to allocate these two nodes to two idle tasks. // (d) Calculation
+However, if only one idle task exists, we assign one node 15) 　　 task_l ist← GATSA(task_list, 0)
+to the idle task and use an auxiliary pointer, denoted as // ( e) Filling
+buf, to indicate the remaining node. When an idle task is 16) 　　while doTrue
+found in subsequent execution, the node pointed by the 17) 　　　　 cpd_t ask← GetCompletedTask(task_list )
+buf will be given priority to be allocated. The ⓑ Alloca- 18) 　　　　if thencpd_t ask = null
+tion stage repeats until either the heap is empty or no 19) 　　　　　　break
+idle tasks are present. In the ⓒ Termination stage, the 20) 　　　　end if
+algorithm verifies the termination condition. Once the 21) 　　　　if thencpd_t ask.path̸= null
+condition is met, the algorithm can terminate. In the ⓓ 22) 　　　　　　 ct_n ode← GetCTNode(cpd_task.node _
+Calculation stage, the GATSA algorithm is called to com- id)
+pute for the task until at least one task is completed, 23) 　　　　　　 UpdateCTNode(ct_node,cpd _task.path )
+meaning that at least one SAPF problem is solved. In the 24) 　　　　　　 PushHeap(heap,ct_node )
+ⓔ Filling stage, the resulting path in the completed task 25) 　　　　e nd if
+fills the corresponding CT node, transforming an incom- 26) 　　　　 cpd_t ask.status← IDLE
+plete CT node into a completed CT node. After that, the 27) 　　e nd while
+CT node is pushed to the heap. Fig. 2 displays a snap- 28) end while
+shot of the GACBS. The (a) Initialization stage is shown in Lines 1–5. A
+ It should be noted that the ⓓ Calculation stage task list is created for each agent in the agent set. For
+pauses once a task is completed and refills with another each task, the corresponding CT node ID is 0, the con-
+task in the next iteration, rather than completing all straint set is an empty set, the task status is SCHED-
+
+===== PAGE 6 =====
+646 Machine Intelligence Research 22(4), August 2025
+
+ULED, and the resulting path is empty. The low-level 12) 　　　　　　return
+solver continues its execution until all tasks are com- 13) 　　　　end if
+pleted (Line 2). The root node is constructed by gather- 14) 　　　　if and best_n ode̸= nulltop_n ode.cost≥
+ing the resulting paths from the tasks and calculating the best_n ode.cost then
+total cost, and then the root node is pushed to a heap 15) 　　　　　　 ClearHeap(heap)
+(Line 3). After that, we set the task list size to ,gDim 16) 　　　　　　return
+with IDLE statuses. Matching the number of tasks to the 17) 　　　　e nd if
+number of thread blocks allows for full utilization of all 18) 　　　　 ec_t ime,ec_type← ConflictCheck(top_
+thread blocks while not requiring any task to wait for ex- node)
+ecution. 19) 　　　　if thenec_t ime = null
+ Algorithm 3 presents the pseudocode of the (b) Alloc- 20) 　　　　　　 best_n ode← top_node
+ation stage. At this stage, the objective is to allocate as 21) 　　　　　　goto Line 10
+many CT nodes as feasible to the task, maximizing the 22) 　　　　e nd if
+utilization of thread blocks during the subsequent (c) Cal- 23) 　　　　　　 ec← GetConflict(ec_time,ec _type,top _
+culation stage to enhance overall efficiency. Some incom- node)
+plete CT nodes are generated and allocated to the idle 24) 　　　　　　 node,buf← BuildChildNode(top_node,
+tasks at this stage. In Lines 2–5, we get any one of the ec)
+idle tasks. If it is not found, the (b) Allocation stage is 25) 　　　　e nd if
+finished. In Lines 6–8, if there is a CT node pointed to by 26) 　　　　 AssignNodeToIdleTask(node,idle_task )
+the , we will prioritize processing that node. Other-buf 27) e nd while
+wise, we get the minimal-cost node from thetop_n ode The remaining stages in Algorithm 2 are described as
+heap (Line 10). If the heap is empty, the (b) Allocation follows. In the (c) Termination stage (Lines 8–14), a
+stage ends (Lines 11–13). If the total cost of the node is check is performed to determine if all tasks are idle. If
+greater than or equal to the total cost of the current best yes, the paths in are returned. In the (d) Cal-best_n ode
+node with a feasible solution, it is impossible to obtain a culation stage (Line 15), the low-level solver is called to
+better solution by using nodes in the heap. Therefore, we calculate the path for tasks in the task list until at least
+clear the heap and stop the (b) Allocation stage (Lines one task is completed. In the (e) Filling stage (Lines
+14–17). In Line 18, we obtain the earliest conflict time 16–27), completed tasks are extracted from the task list,
+step and the conflict type of . The conflict typetop_n ode whose resulting path is used to update the corresponding
+can be either vertex conflict or edge conflict. If no con- CT node′ s path. Subsequently, the CT node is added to
+flict is detected, the is used to update thetop_n ode the heap, and the task status is set to IDLE.
+best_n ode, and the algorithm goes to the next iteration The following functions in Algorithms 2 and 3 have
+to find another node for the allocation. In Lines 23–24, we the potential to be executed concurrently.
+obtain one of the conflicts according to the earliest con- ● () adopts a two-level parallelism toConflictCheck
+flict time and earliest conflict type, and use the conflict obtain the time step and the type of the earliest conflict.
+to generate two child nodes. One will be allocated to the The checking of each time step is allocated to a thread
+idle task in the current iteration, and the other one is block. Within each thread block, each individual agent is
+pointed by , taking priority to be allocated in thebuf allocated to a thread to check the conflict at the corres-
+next iteration if the idle task exists. Finally, we allocate ponding time step by a conflict avoidance table (CAT)[27] .
+the node to the idle task, set the task status to SCHED- Similarly, () uses a thread block and CAT toGetConflict
+ULED, and start the next iteration (Line 26). identify one of the conflicts based on the specific time
+Algorithm 3. Allocation step and the type of conflict.
+Input: Task list _ , heap , current best nodetasklistheap ● In the functions (),TerminationCheck
+best_ , auxiliary pointer node buf GetCompletedTask(), and (), we verify theGetIdleTask
+1) while doTrue existence of a task or search for a task with a specific
+2) 　　 idle_t ask← GetIdleTask(task_list ) status concurrently by allocating the checking jobs to
+3) 　　if thenidle_t ask = null threads.
+4) 　　　　return ● In the () function, we use twoBuildChildNode
+5) 　　end if thread blocks to generate two child nodes, respectively,
+6) 　　if thenbuf̸= null and the threads in the thread block are used to replicate
+7) 　　　　 node← buf the information of the parent node in parallel.
+8) 　　　　 buf← null ● () can be implemented in parallel. EachGATSA
+9) 　　e lse task is allocated to a thread block, where all threads
+10) 　　　　 top_n ode← PopHeap(heap) within the thread block work cooperatively to complete
+11) 　　　　if thentop_n ode = null the task. More details will be described in the Section 5.3.
+
+===== PAGE 7 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 647
+
+5.3 Low-level solver To prevent repeatedly expanding nodes with the same
+ state, the ③ Deduplicate operation is employed to re-
+ GATSA, the low-level solver of GACBS, is a parallel move the duplicated node. We employ the parallel hash-
+extension of GA*[23] that addresses the challenges of solv- ing with replacement (PHR)[23] to determine if the node
+ing SAPF problems under constraints. Unlike GA*, with the same state already exists. Specifically, we use k
+GATSA considers constraints and collaborates with the hash functions defined as follows:
+high-level solver through the TCF; therefore GATSA can
+efficiently explore the search space and find the optimal hashi(t,v) = (c0i× t+c1i× p(v)) mod hash_size (1)
+solution under constraints. To address GPU memory bot-
+tlenecks, we further introduce the compact operation, en- where , is a prime number for the0≤ i < khash_s ize
+hancing GATSA performance by minimizing memory us- size of the hash table, is a function mapping thep(v)
+age. vertex to an integer number, and are randomlyvc0ic1i
+ In GATSA, each task is assigned to a thread block, generated integers. Let H(t,v) ={hashi(t,v)|0≤ i < k}
+and different thread blocks only require lightweight syn- represent the set of the hash value of . In the ③(t,v)
+chronization. GATSA is either called in the ⓐ Initialized Deduplicate operation, we check for the existence of a
+stage or the ⓓ Calculation stage of the high-level solver. node with state by probing its hash positions(t,v)
+In the ⓐ Initialized stage, GATSA continues to run un- H(t,v). If found, the current node is marked as a
+til all tasks are completed, while in the ⓓ Calculation duplicate node and will be deleted in the Compact
+stage, the solver pauses once at least one task has been operation. If not, we attempt to insert the current node
+completed. Hence, GATSA is required to adopt different into the hash table. If one of the positions in isH(t,v)
+strategies in different stages. empty, we insert the current node to this position
+ In GATSA, each node has a state, denoted as ,(t,v) directly. Otherwise, we arbitrarily select a position in
+where is the time step, and is the vertex in which thetv H(t,v), evict existing nodes to this selected position, and
+node is located. Every node has a cost value, a heuristic insert the current node. The PHR does not provide a
+value, and an evaluation value as in the basic A* al- guarantee for detecting all duplicate nodes. However, it is
+gorithm[26] , where the evaluation value is the sum of the important to note that the presence of these nodes does
+cost value and the heuristic value. not compromise the algorithm′ s optimality[23] , as
+ As shown in Fig. 1 , an iteration to generate new nodes duplicate nodes only introduce a small amount of
+in GATSA mainly consists of ① Extract, ② Expand, ③ redundant operations, and no non-duplicate nodes will be
+Deduplicate, ④ Compact, and ⑤ PushBack operations deleted, ensuring that no feasible solutions are missed.
+that can be efficiently implemented in parallel. Multiple The PHR guarantees that the maximum number of
+heaps are used to maintain the nodes with minimal evalu- probes required for insertion, search, and deletion is
+ation value, and multiple hash table is used for deduplica- bounded by , which is conducive to GPUO(k)
+tion. The number of heaps is equal to the number of architectures.
+threads in a thread block, denoted as . In practice,bDim In the ④ Compact operation, we remove the duplic-
+to avoid dynamic memory allocation and reduce memory ated node from the node array. Unlike the implementa-
+usage, we keep a node array in each thread block so that tion of GA*, where the nodes marked as “duplicated” re-
+we can use the index in the node array to represent the main in the array, leading to inefficient memory usage,
+node in the heap and the hash table. our approach ensures a better utilization of memory re-
+ At the beginning of the iteration, a thread is respons- sources. The ④ Compact operation begins with using the
+ible for using the ① Extract operation to pop the node hash functions to search the hash table for all nodes gen-
+with the smallest evaluation value from a heap and then erated by the ② Expand operation in and delete themQe
+using the ② Extract operation to collect the nodes ′ valid from the hash table if they are found. Note that some
+neighbors. The valid neighbor is the node in the neigh- nodes may have been evicted, so they may not be found
+bor set that satisfies all vertex and edge constraints in the hash table. The next step is to construct an auxili-
+where the neighbor set of a node with the state is(t,v) ary array where the -th element is set to if the -thi0 i
+defined as the node with the state in {(t+1,v′)|v′∈ node in is duplicated, and otherwise. Using the pre-Qe1
+N(v)}, and is defined in Section 3. The node arrayN(v) fix sum and the original size of the node array, we can
+is updated by adding all valid neighbors using the follow- then obtain the new positions for each non-duplicated
+ing procedure. Initialize an integer array where the -thi node in after compaction. These nodes are relocatedQe
+element indicates the count of valid neighbors for the cor- to their corresponding positions. Finally, we reinsert these
+responding node in thread . Compute its prefix sum toi nodes back into the hash table by PHR. Let repres-Qd
+establish placement indices for valid neighbors, then con- ent the remaining nodes from after the ④ CompactQe
+currently insert them into the node array at their determ- operation. In the ⑤ PushBack operation, we calculate the
+ined positions. We use to denote these newly addedQe evaluation value of the nodes in and push them intoQd
+nodes of the node array. the heaps. Specifically, the node at index in the nodei
+
+===== PAGE 8 =====
+648 Machine Intelligence Research 22(4), August 2025
+
+array is pushed to the heap indexed by . Thisi mod bDim top_n ode.eval,∀top_node∈ top_nodes then
+strategy aims to minimize the heap size disparity, pro- 20) 　　　　　　 task.path← ConstructPath(best_node _
+moting workload balance among different threads. ll)
+ The pseudocode of GATSA is presented in Algorithm 21) 　　　　　　 task.state← COMPLETED
+4. The variable indicates which stage of the high-flag 22) 　　　　　　if thenflag = 0
+level solver invokes GATSA, where indicates the ⓐ Ini-1 23) 　　　　　　　　return
+tialization stage and indicates the ⓓ Calculation stage.0 24) 　　　　　　else
+When the is , the algorithm will terminate onlyflag1 25) 　　　　　　　　break
+after all tasks are completed, and when the is , theflag 0 26) 　　　　　　end if
+algorithm will pause once at least one task is completed. 27) 　　　　end if
+In Lines 1–3 and 42, the task is assigned to the thread 28) 　　　　if and some tasks are completedflag = 0
+block using Round-robin scheduling. In Line 4, the plan- then
+ning context is obtained from the task, including the node 29) 　　　　　　return
+array , the heaps , the hash tablenodes_l lheaps_l l30) 　　　　end if
+hash_l l, and the current minimal-cost node best_ 31) 　　　　 // ②expanded_n odes← Expand(top_nodes )
+node_l l that satisfies the goal-reaching condition. The Expanded
+goal-reaching condition is that the node′ s location is at 32) 　　　　 original_s ize← nodes_ll.size
+the goal vertex, and no vertex constraint exists at the 33) 　　　　 nodes_l l← nodes_ll +expanded_nodes
+goal vertex whose time step is later than the node′ s. If 34) 　　　　 Deduplicate(nodes,original_size,hash _ll )
+the task is not initialized (Lines 5–15), we initialize the // ③ D eduplicate
+planning context by erasing all elements in ,nodes_l l 35) 　　　　 Compact( nodes_ll,original _size,hash _ll )
+heaps_l l, , and set to a null pointer.hash_l lbest_n ode_ll // ④ Co mpact
+The start node is created based on the information 36) 　　　　 PushHeaps(nodes_ll,original _size,heaps _
+provided by the agent and pushed to the node array, the ll) // ⑤ Pus hBack
+heaps, and the hash table. We assume that the input 37) 　　end while
+data is valid, so if the start node is constrained, it can be 38) 　　 task.state← COMPLETED
+inferred that the high-level solver is not in the ⓐ Initial- 39) 　　if thenflag = 0
+ization stage. The search on this thread block can pause 40) 　　　　return
+directly. After performing all the above steps, the initial- 41) 　　end if
+ization of the task is finished, and we set the task status 42) 　　 task_i d+ = gDim
+to .WORKING 43) e nd while
+Algorithm 4. Low-level solver (GATSA) The search will run iteratively until all heaps in the
+Input: Task list _ , flag indicated whether it is intasklist heaps_l l are empty. At the beginning of an iteration, the
+the initialization stage flag ① Extract operation is executed to get the node with
+1) task_i d← blockIdx.x minimal evaluation value in each heap by each thread
+2) while dotask_i d < gDim and store the nodes in . In Line 18, we collecttops_n odes
+3) 　　 task← task_list [task_id ] all nodes in that satisfy the goal-reachingtops_n odes
+4) 　　 nodes_l l,heaps_ll,hash_l l,best_node _ll←condition. If these nodes exist, we obtain the minimal
+ GetContext( task) evaluation node by parallel reduction. This node is then
+5) 　　if thentask.status= SCHEDULEDused to update . In Lines 19–27, ifbest_n ode_ll
+6) 　　　　 Init( nodes_ll,heaps _ll,hash _ll,best _node _ll ) best_n ode_ll exists and the evaluation value of all nodes
+7) 　　　　 start_n ode_ll← BuildNodeLL(task.agent) in are not smaller than the time step oftops_n odes
+8) 　　　　if is constrainted start_n ode_llthen best_n ode_ll , it will not exist a better solution. We con-
+9) 　  　　　　 task.status← COMPLETED struct the path according to and set thebest_n ode_ll
+10) 　　　　　return task state to . If the is , theCOMPLETEDflag0
+11) 　　　　e nd if thread block breaks the loop and continues to compute
+12) 　　　　Add to start_n odenodes_l l for the next task; otherwise, the thread block pauses. If a
+13) 　　　　Add to and 0heaps_l lhash_t able thread block detects that at least one task has been com-
+14) 　　　　 task.state← WORKING pleted and the is , it will pause (Lines 28–30). Itflag0
+15) 　　e nd if should be noted that the planning context can be reused
+16) 　　while at least one heap in is not emptyheaps_l l when the low-level solver restarts. In Lines 31–36, we ex-
+ ecute the ② Expand, ③ Deduplicate, ④ Compact, and ⑤
+ do PushBack operations. Among these operations, we store
+17) 　　　　 // ① Extr-top_n odes← PopHeaps(heaps_ll )the original size of in the variable nodes_l loriginal_s ize
+ act so that the Deduplicate, Compact, and PushBack opera-
+18) 　　　　 UpdateBestNodeLL(top_nodes,best_node _ll ) tions can obtain the newly added nodes within the index
+19) 　　　　if and best_n ode_ll̸= nullbest_n ode_ll.t≤range of to .original_s izenodes_l l.size− 1
+
+===== PAGE 9 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 649
+6 Theoretical analysis tinue to seek the node in the heap or grow the CT.
+ Therefore, the heap can be cleared (Line 15 of Algorithm
+ Lemma 1. The optimal solution is found when the 2), and no new scheduled task will be created. When all
+condition in Line 19 of Algorithm 4 is met, which states scheduled and working tasks are completed, the current
+that the time step of the current minimal-cost goal-reach- minimal-cost solution is the optimal solution, and
+ing node is less than or equal to the evaluation value of GACBS can be terminated.
+the heap top node in all heaps, given that the heuristic In GACBS, the way to construct the CT is similar to
+function is admissible and satisfies the consistency as- the basic CBS[21] . The only difference is the expansion or-
+sumption. der of the nodes, which does not affect the completeness.
+ Proof. The variable is not null, indicat-best_n ode_llIf there is a valid solution, it must satisfy the constraint
+ing that it is a valid solution and the most optimal solu- of the root node in the CT, which is an empty set. In ad-
+tion among all nodes in the previous iteration. As proved dition, if a solution satisfies the constraints of a node in
+in [26], if the heuristic function satisfies the consistency the CT, at least one child node of that node can also ac-
+assumption, the evaluation value of the newly expanded cept this solution. Therefore, GACBS is a complete al-
+node is guaranteed to be greater than or equal to that of gorithm.　　 □
+the original nodes. Therefore, the minimal evaluation
+value of heap top nodes in each iteration never decreases. 7 Experiments
+In addition, the heuristic function is admissible, which in-
+dicates that the evaluation of each node is a lower bound
+on the actual minimal cost to the goal. If the minimal 7.1 Experimental setup
+evaluation value of the current heap top nodes is already
+greater than or equal to the cost of , it im-best_n ode_ll In this section, we empirically examine the perform-
+plies that there will not be a solution that the cost is ance of GACBS on 4-neighbor grid maps. From the
+smaller than that of if the expansion pro-best_n ode_ll MAPF benchmark[21] , three grid maps are selected with
+cess continues. So when the condition is satisfied, it is the size scale of small, medium, and large, which are
+safe to terminate the algorithm and it does not affect the “maze-32-32-2”, “Paris_1_256”, and “w_woundedcoast”.
+optimality. □We label them with M1 through M3. We use 25 random
+ Theorem 1. The GATSA is optimal and complete if instances for each map and each agent number. In each
+the heuristic function is admissible and satisfies the con- instance, the start point and the goal point are randomly
+sistency assumption. selected for each agent, ensuring that all start points and
+ Proof. According to Lamma 1, the solution calcu- goal points are in distinct locations. All experiments were
+lated by GATSA must be the optimal solution. There- performed on a computer with an NVIDIA GeForce RTX
+fore, GATSA is optimal. If a valid solution exists, the 4 080 with 16GB of memory, an I7-12700F CPU with
+nodes of the path in the valid solution could be expan- 2.10 GHz, and 16GB of RAM. The code is publicly avail-
+ded iteratively. The solution can be found when the last able at https://github.com/tangmingkai/GACBS.
+node of the path is popped from one of the heaps in the Five algorithms are employed in the experiments:
+heap set. Therefore, the GATSA is complete. □ ● CPUCBS: This is the conflict-based search (CBS)
+ Theorem 2. GACBS is optimal and complete if the algorithm implemented sequentially on the CPU.
+heuristic function in the low-level search is admissible and ● MixCBS: The CBS variant utilizes a high-level se-
+satisfies the consistency assumption. quential solver and a low-level parallel solver. The high-
+ Proof. In the high-level solver of GACBS, the minim- level solver is identical to CPUCBS, while the low-level
+al-cost CT node in the heap is iteratively popped and as- solver uses all threads across all thread blocks collaborat-
+signed a task. For low-level solvers, the optimal solution ively to compute the path for a single CT node. This al-
+can be obtained when the task is completed, which means gorithm serves as a controlled ablation baseline to isolate
+that in the complete constraint tree (CT) node, the the performance contributions of the TCF.
+length of each agent′ s path must be the shortest path un- ● GACBS: It is the proposed method that utilizes
+der the constraint. Consequently, the total cost of each the GATSA algorithm as the low-level solver.
+complete CT node will be the smallest under the con- ● GACBS-NC: It is the modified GACBS that does
+straints. not employ the compact operation in the GATSA al-
+ In the CT, the cost of the child node must be higher gorithm.
+than or equal to the cost of the parent node because the ● NRFSAT: It is the current state-of-the-art
+constraints of the parent node are a proper subset of the (SOTA) algorithm based on boolean satisfiability
+constraints of the child node. In the Allocation stage, (SAT)[28] .
+when we find the popped node′ s cost from the heap is lar- An instance is considered successful for an algorithm if
+ger than or equal to the current optimal solution, it can the algorithm can solve it in 60 seconds without memory
+be deduced that there are no superior solutions if we con- overflow. We employ the success rate and the successful
+
+===== PAGE 10 =====
+650 Machine Intelligence Research 22(4), August 2025
+
+average running time (SART) as metrics, where SART is while the speedup ratio of GACBS over CPUCBS is only
+the average running time over the instances that all three about 18. In the instances with agent number 19 in M3,
+algorithms can solve. Compared to the average running the success rate of CPUCBS drops to 0% while MixCBS
+time over all instances, the SART can accurately show and GACBS are 80% and 84%, respectively. However,
+the algorithm′ s speedup ratio without the smooth by un- when the agent number and the map size are small
+successful instances. This metric was used in [15]. (agent number 1 in M1), CPUCBS can outperform Mix-
+ In the low-level solver of GACBS, the memory of the CBS and GACBS because the acceleration cannot over-
+node array and the heap are split uniformly for each lap the overhead of launching the kernel and synchron-
+thread block with a total size of 2 × 10 8 and 2.5 × 10 8, ous operation of the GPU in this case.
+respectively. In MixCBS, all thread blocks share the 7.2.2 Acceleration of TCF
+whole node array, and the memory of heaps is split uni- As illustrated in Fig. 3, at M1–M3, when the number
+formly for each thread with a total size of 2 × 10 9. For of agents is large, GACBS outperforms MixCBS because
+the hash table, we use hash functions with a totalk = 3 GACBS adopts the TCF, which only needs lightweight
+capacity of 1 003 001 slots. For the kernel configuration of synchronous operations. In contrast, MixCBS needs
+MixCBS and GACBS, we set to and togDim8 bDim heavy synchronous operations between different thread
+512. blocks in the low-level search. Specifically, when the
+ agent number is 7 in M1, the speedup ratio of GACBS
+7.2 Results and discussions over MixCBS is nearly 3.5. However, when the agent
+ number is small, the performance of GACBS is slightly
+7.2.1 Acceleration of GPU relative to CPU worse than MixCBS. The total number of CT nodes is
+ We evaluate the acceleration of the GPU relative to likely to be small in these cases. When the total number
+the CPU on the instances with various agent numbers at of CT nodes is smaller than the thread block number,
+three grid maps. Fig. 3 shows the success rate and SART GACBS cannot utilize all thread blocks while MixCBS
+with successful instance numbers of the CPUCBS, Mix- can, making MixCBS a higher performance.
+CBS, and GACBS on different maps. The experimental 7.2.3 Memory optimization
+result demonstrates that GACBS and MixCBS signific- The GATSA utilizes the Compact operation to re-
+antly outperform CPUCBS in most cases because they duce memory usage by deleting duplicate elements in the
+utilize the multiple threads of the GPU to compute some node array in parallel. In this subsection, we evaluate the
+high-complexity processes concurrently. Specifically, in impact of the Compact operation by comparing the per-
+the instances with agent number 28 in M2, the speedup formance of GACBS-NC and GACBS. In the experiment,
+ratio of GACBS over CPUCBS reaches more than 46, the time limit to determine an unsuccessful instance is ex-
+
+ 100 100 100
+ 80 80 80
+ 60 60 60
+ 40 40 40
+ CPUCBS CPUCBS CPUCBS
+ 20 MixCBS 20 MixCBS 20 MixCBS
+ GACBS GACBS GACBS
+ 0 0 0
+ 1 4 7 10 13 16 1 4 7 10 13 191 7 13 19 25 31 3716
+ The number of agents The number of agents The number of agents
+ (a) M1: maze-32-32-2 (b) M2: Paris_1_256 (c) M3: w_woundedcoast
+
+ Successful instance number Successful instance number Successful instance number
+ CPUCBS CPUCBS CPUCBS
+ MixCBS MixCBS MixCBS
+ 10.00 GACBS 30 100.00 GACBS 30 100.00 GACBS 30
+ 25 10.00 25 25
+ 1.00 20 20 10.00 20
+ 15 1.00 15 15
+ 0.10 10 0.10 10 1.00 10
+ 5 5 5
+ 0.01 0 0.01 0 0.01 0
+ 1 4 7 10 13 16 1 7 13 19 25 31 37 1 4 7 10 13 16
+ The number of agents The number of agents The number of agents
+ (d) M1: maze-32-32-2 (e) M2: Paris_1_256 (f) M3: w_woundedcoast
+
+Fig. 3     The  success  rate  (a)–(c)  and  successful  average  running  time  with  successful  instance  number  (d)–(e)  of  three  baseline
+algorithms on different grid maps.
+
+===== PAGE 11 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 651
+
+panded to 300 seconds to reduce its impact on the experi- lem and utilizing an advanced solver for the classic prob-
+ment, while the memory limit is 16 GB, the same as the lem to find the solution. In this subsection, we compare
+setting in the main text. We use the instances on M3 GACBS with the current SOTA reduction-based method,
+with agent numbers in the range of .{4,7,11,13,16,19} known as NRFSAT, which is based on SAT. NRFSAT
+ Table 1 shows the number of instances that over- shares the same theoretical guarantees of optimality and
+flowed from memory within the time limit, as well as the completeness as GACBS, providing essential perform-
+average low-level node number per task over the solvable ance bounds for the MAPF problem. We evaluate
+instances by both GACBS-NC and GACBS. The results GACBS and NRFSAT by the success rate and the suc-
+indicate that there are multiple instances of memory cessful average running time (SART) on M2. The SART
+overflow in GACBS-NC for each agent number in the ex- is the average running time over all instances that can be
+periment. When the agent number is 19, the overflowed solved by both algorithms.
+instance exceeds half of the total instance number. Fig. 4 displays the SART, the successful instance num-
+However, with the Compact operation, no instances of ber, and the success rate of GACBS and NRFSAT on
+overflow occurred for GACBS. Furthermore, the low-level M2. In terms of SART, GACBS can significantly outper-
+node number of GACBS-NC is about 4.8 times larger form NRFSAT, and the gap is more significant with the
+than that of GACBS. It can be concluded that the Com- increase in the agent number. When the agent number is
+pact operation can significantly reduce memory usage and 28, the speedup ratio of GACBS to NRFSAT is approx-
+increase the success rate of GACBS. imately 8. This is due to the long path length in M2, as
+ the GACBS can efficiently compute the shortest path for
+ Table 1    Table of the evaluation of the memory optimization each agent using the GPU, whereas the NRFSAT needs
+
+ #MI ALT( )×104 to solve SAT with a larger number of decision variables.
+ #A #SI However, in certain specific instances, GACBS generates
+ GACBS-NC GACBS GACBS-NC GACBS a large number of high-level nodes, leading to a slightly
+
+ 4 23 2 0 377.8 80.0lower success rate compared to NRFSAT. It can be op-
+
+ 7 22 2 0 430.6 89.6timized by adopting the symmetry-breaking techni-
+ 10 20 4 0 392.4 87.3ques[15] . In our future work, we will consider parallelizing
+ 13 17 8 0 407.2 88.7the existing optimization techniques of CBS.
+ 16 17 8 0 416.3 85.97.2.5 Acceleration of components
+ This subsection evaluates the acceleration of several
+ 19 10 15 0 531.1 98.9components within the CPUCBS. The computation of
+
+Note: The #A is the agent number, and the #SI is the number of CPUCBS can be primarily divided into three compon-
+instances that both GACBS-NC and GACBS can solve successfully. ents. The first component involves determining the path
+#MI is the number of instances that overflowed from memory within
+the time limit. The ALT is the average low-level node number per of the root node of the constraint tree, corresponding to
+task over the instances that can be solved by both GACBS-NC and the ⓐ Initialization stage in GACBS. The second com-
+GACBS.
+ ponent is to search for the earliest conflict in the paths of
+7.2.4 Comparing with the SOTA algorithm a constraint tree node, corresponding to a subset of func-
+ The reduction-based method is a large category of tions in the ⓑ Allocation stage in GACBS. The third
+MAPF solvers, distinct from CBS. This method involves component is to determine the shortest path for a specif-
+reducing the MAPF problem to a different classic prob- ic agent with a new constraint set when constructing new
+
+ M2: Paris_1_256 M2: Paris_1_256
+ Successful instance number
+ 100 18.00 NRFSAT 30
+ 90 16.00 GACBS
+ 80 14.00 25
+
+ 70 12.00 20
+ 60 10.00
+ 50 8.00 15
+ 40
+ 30 6.00 10
+ 20 NRFSAT 4.00 5
+ 10 GACBS 2.00
+ 0 0 0
+ 1 7 104 13 19 25 2822 31 37 40341 7 104 13 19 25 2822 31 37 4034
+ The number of agents The number of agents
+
+ Fig. 4     The success rate and successful average running time with the successful instance numbers of GACBS and NRFSMT on M2
+
+===== PAGE 12 =====
+652 Machine Intelligence Research 22(4), August 2025
+
+nodes in the constraint tree, corresponding to the ⓓ Cal- tional efficiency of the GACBS algorithm on three graphs
+culation stage in GACBS. The three components are re- with varying scales. The experimental results demon-
+ferred to as C1, C2, and C3, respectively. strated that GACBS significantly accelerates conflict-
+ The experiment in this subsection is conducted to as- based search on the CPU, achieving a speedup ratio of
+sess the acceleration of three components between over 46 in specific scenarios. Furthermore, GACBS out-
+CPUCBS and GACBS. The running time and speedup performs the SOTA reduction-based method for the
+ratio for the three parts, as well as the overall perform- MAPF problem, achieving a speedup ratio of up to 8.
+ance of CPUCBS and GACBS, are evaluated based on in- While GACBS demonstrates the first successful GPU
+stances that can be successfully solved by both al- parallelization of CBS, it primarily speeds up existing
+gorithms. computation and has not yet integrated new techniques
+ Table 2 displays the number of instances that are suc- that reduce search complexity. Future work will combine
+cessfully solved by both CPUCBS and GACBS al- CPU-based CBS optimizations with GPU parallelization
+gorithms on various agent numbers and maps. Addition- to decrease search complexity and address memory limit-
+ally, it provides information on the running time and ations. In addition, GACBS employs fixed-size arrays in-
+speedup ratio of each part and the overall algorithm in stead of dynamic arrays to prioritize computational effi-
+these instances. ciency. However, GACBS requires the adjustment of ar-
+ It is shown that in all settings of the experiment, all ray sizes to accommodate the specific needs of real-world
+three parts gain acceleration with the utilization of the applications. Future efforts will aim to implement a dy-
+GPU. The running time of C1 and C3 covers the major- namic memory allocation mechanism to enhance the ad-
+ity of the overall running time of the algorithm. The em- aptability of GACBS.
+ployment of the GPU in GACBS leads to a notable de-
+crease in the running time of Part 1 and Part 3. The ac- Declarations of conflict of interest
+celeration of Part 1 and Part 3 significantly contributes
+to the overall enhancement in running time. The authors declared that they have no conflicts of in-
+ terest to this work.
+8 Conclusions
+ In this paper, we investigated the use of GPU compu- Open Access
+
+tational capacity to solve the MAPF problem. We presen- This article is licensed under a Creative Commons At-
+ted the GACBS, a GPU-accelerated parallel two-level al- tribution 4.0 International License, which permits use,
+gorithm designed to significantly reduce computation sharing, adaptation, distribution and reproduction in any
+time for solving the multi-agent pathfinding problem. We medium or format, as long as you give appropriate credit
+proposed the task coordination framework to facilitate to the original author(s) and the source, provide a link to
+the collaboration between the high-level and the low-level the Creative Commons licence, and indicate if changes
+solvers with merely lightweight synchronization opera- were made.
+tions. We also introduced the GATSA as the low-level The images or other third party material in this art-
+solver for the GACBS, enabling efficient parallel pro- icle are included in the article′ s Creative Commons li-
+cessing for the SAPF problem under constraints. cence, unless indicated otherwise in a credit line to the
+ We conducted experiments to evaluate the computa- material. If material is not included in the article′ s Creat-
+
+  Table
+  2    The running time and the speedup ratio
+
+ Map #A #SI C1(CPU(s)/GA(s)) C2(CPU(ms)/GA(ms)) C3(CPU(s)/GA(s)) SART(CPU(s)/GA(s))
+
+ M1 7 25 0.10 /  0.01 = 10.00 8.01 / 2.39 = 3.35 3.47 / 0.09 = 38.56 3.58 / 0.13 = 27.54
+
+ 10 14 0.11 /  0.01 = 11.00 9.51 / 7.68 = 1.24 3.15 / 0.25 = 12.60 3.28 / 0.32 = 10.25
+
+ 13 6 0.13 /  0.01 = 13.00 16.05 /  6.14 =  2.61 3.28 / 0.21 = 15.62 3.44 / 0.28 = 12.29
+
+ M2 7 24 2.67 /  0.15 = 17.80 0.97 / 0.17 = 5.71 0.27 / 0.01 = 27.00 2.94 / 0.18 = 16.33
+
+ 10 24 3.01 /  0.17 = 17.71 1.61 / 0.22 = 7.32 0.33 / 0.02 = 16.50 3.34 / 0.21 = 15.90
+
+ 13 23 3.29 /  0.18 = 18.28 3.57 / 0.31 = 11.52 3.99 / 0.09 = 44.33 7.28 / 0.29 = 25.10
+
+ M3 7 21 20.87 /  0.79 = 26.42 3.70 / 0.56 = 6.61 11.1 / 0.37 = 30.00 31.98 /  1.19 = 26.87
+
+ 10 9 23.60 /  0.78 = 30.26 6.88 / 0.67 = 10.27 12.37  / 0.39 = 31.72 35.97 /  1.20 = 29.98
+
+ 13 3 28.76 /  0.93 = 30.92 13.64 / 0.63 = 21.65 17.53  / 0.56 = 31.30 46.31 /  1.53 = 30.27
+
+Note: The #A is the agent number, and the #SI denotes the number of instances successfully solved by both CPUCBS and GACBS. C1, C2, C3,
+and SART show the information of running time, where the first three are the running time for the corresponding three parts, and the last one is
+the successful average running time. In the cell of these columns, the data is given in the format CPUCBS running time/GACBS running time =
+speedup ratio. The unit we used for C2 is microsecond, and the other three are second.
+
+===== PAGE 13 =====
+M. Tang et al. / GPU-accelerated Conflict-based Search for Multi-agent Embodied Intelligence 653
+
+ive Commons licence and your intended use is not per- of the 30th AAAI Conference on Artificial Intelligence,
+mitted by statutory regulation or exceeds the permitted Phoenix,  USA,  pp. 3166–3173,  2016.  DOI: 10.1609/aaai.
+use, you will need to obtain permission directly from the v30i1.10409.
+copyright holder. [13]  J.  Yu.  Intractability  of  optimal  multirobot  path  planning
+ on  planar  graphs.  IEEE Robotics and Automation Letters,
+ To view a copy of this licence, visit http://creative- vol. 1,  no. 1,  pp. 33–40,  2016.  DOI:  10.1109/LRA.2015.
+commons.org/licenses/by/4.0/. 2503143.
+ [14]  J.  Banff,  N.  Basilico,  F.  Amigoni.  Intractability  of  time-
+References optimal  multirobot  path  planning  on  2D  grid  graphs  with
+ holes.  IEEE Robotics and Automation Letters,  vol. 2,
+ [1]  J.  Duan,  S.  Yu,  H.  L.  Tan,  H.  Zhu,  C.  Tan.  A  survey  ofno. 4,  pp. 1941–1947,  2017.  DOI:  10.1109/LRA.2017.
+ embodied  AI:  From  simulators  to  research  tasks.  IEEE2715406.
+ Transactions on Emerging Topics in Computational Intel- [15]  J.  Li,  D.  Harabor,  P.  J.  Stuckey,  H.  Ma,  G.  Gange,  S.
+ ligence,  vol. 6,  no. 2,  pp. 230–244,  2022.  DOI:  10.1109/Koenig.  Pairwise  symmetry  reasoning  for  multi-agent  path
+ TETCI.2022.3141105. finding  search.  Artificial Intelligence,  vol. 301,  Article
+ [2]  Y.  Liu,  W.  Chen,  Y.  Bai,  X.  Liang,  G.  Li,  W.  Gao,  L.  Lin.number 103574, 2021. DOI: 10.1016/j.artint.2021.103574.
+ Aligning  cyber  space  with  physical  world:  A  comprehens-[16] H.  Zhang,  J.  Li,  P.  Surynek,  T.  K.  S.  Kumar,  S.  Koenig.
+ ive  survey  on  embodied  AI,  [Online],  Available:  https://Multi-agent  path  finding  with  mutex  propagation.  Artifi-
+ arxiv.org/abs/2407.06886, 2024. cial Intelligence,  vol. 311,  Article  number  103766,  2022.
+ [3]  N.  Roy,  I.  Posner,  T.  Barfoot,  P.  Beaudoin,  Y.  Bengio,  J.DOI: 10.1016/j.artint.2022.103766.
+ Bohg,  O.  Brock,  I.  Depatie,  D.  Fox,  D.  Koditschek,  T.  Loz-[17] S.  Hu,  D.  D.  Harabor,  G.  Gange,  P.  J.  Stuckey,  N.  R.  Stur-
+ ano-Perez,  V.  Mansinghka,  C.  Pal,  B.  Richards,  D.  Sadigh,tevant.  Multi-agent  path  finding  with  temporal  jump
+ S.  Schaal,  G.  Sukhatme,  D.  Therien,  M.  Toussaint,  M.point  search.  In  Proceedings of the 32nd International
+ Van  de  Panne.  From  machine  learning  to  robotics:  Chal-Conference on Automated Planning and Scheduling,
+ lenges  and  opportunities  for  embodied  intelligence,  [On-Singapore,  pp. 169–173,  2022.  DOI:  10.1609/icaps.v32i1.
+ line], Available:  https://arxiv.org/abs/2110.15245, 2021. 19798.
+ [4]  R.  Gong.  Advancing  the  Cognitive  Abilities  of  Embodied[18] Z.  Yang,  M.  Tang,  Z.  Li,  Z.  Ren,  Q.  Zhang.  GPU  acceler-
+ Agents:  Large-scale  Simulations  and  Multi-agent  Collab-ated  polar  harmonic  transforms  for  feature  extraction  in
+ orations,  Ph. D. dissertation,  University  of  California,ITS  applications.  IEEE Access,  vol. 8,  pp. 95099–95108,
+ USA, 2024. 2020. DOI: 10.1109/ACCESS.2020.2995392.
+ [5]  E.  Seraj.  Embodied,  intelligent  communication  for  multi-[19] M.  Tang,  Z.  Li,  Z.  Yang,  Y.  Zhan,  J.  Su,  W.  Yu.  Gpu  ac-
+ agent  cooperation.  In  Proceedings of the 37th AAAI Con- celerated  polar  Fourier  analysis  for  feature  extraction.  In
+ ference on Artificial Intelligence,  Washington  DC,  USA, Proceedings of IEEE International Conference on Image
+ pp. 16135–16136, 2023. DOI:  10.1609/aaai.v37i13.26928. Processing,  IEEE,  Abu  Dhabi,  UAE,  pp. 1406–1410,  2020.
+ [6]  H.  Zhang,  Z.  Wang,  Q.  Lyu,  Z.  Zhang,  S.  Chen,  T.  Shu,  B.DOI: 10.1109/ICIP40778.2020.9191179.
+ Dariush,  K.  Lee,  Y.  Du,  C.  Gan.  COMBO:  Compositional[20] J.  Gmys.  Exactly  solving  hard  permutation  flowshop
+ world  models  for  embodied  multi-agent  cooperation,  [On-scheduling problems on Peta-scale GPU-accelerated super-
+ line], Available:  https://arxiv.org/abs/2404.10775, 2024. computers.  INFORMS Journal on Computing,  vol. 34,
+ [7]  R.  Morris,  C.  S.  Pasareanu,  K.  S.  Luckow,  W.  Malik,  H.no. 5, pp. 2502–2522, 2022. DOI: 10.1287/ijoc.2022.1193.
+ Ma,  T.  K.  S.  Kumar,  S.  Koenig.  Planning,  scheduling  and[21] G.  Sharon,  R.  Stern,  A.  Felner,  N.  R.  Sturtevant.  Conflict-
+ monitoring  for  airport  surface  operations.  In  Proceedingsbased  search  for  optimal  multi-agent  pathfinding.  Artifi-
+ of the 30th AAAI Conference on Artificial Intelligence, cial Intelligence,  vol. 219,  pp. 40–66,  2015.  DOI:  10.1016/j.
+ Phoenix, USA, 2016. artint.2014.11.006.
+ [8]  S.  Choudhury,  K.  Solovey,  M.  Kochenderfer,  M.  Pavone.[22] L.  Luo,  M.  Wong,  W.  M.  Hwu.  An  effective  GPU  imple-
+ Coordinated  multi-agent  pathfinding  for  drones  andmentation  of  breadth-first  search.  In  Proceedings of the
+ trucks  over  road  networks.  In  Proceedings of the 21st In- 47th Design Automation Conference,  IEEE,  Anaheim,
+ ternational Conference on Autonomous Agents and Mul- USA, pp. 52–55, 2010.
+ tiagent Systems, pp. 272–280, 2022. [23]  Y.  Zhou,  J.  Zeng.  Massively  parallel  A*  search  on  a  GPU.
+ [9]  N.  M.  Kou,  C.  Peng,  H.  Ma,  T.  K.  S.  Kumar,  S.  Koenig.In  Proceedings of the 29th AAAI Conference on Artificial
+ Idle  time  optimization  for  target  assignment  and  pathIntelligence,  Austin,  USA,  pp. 1248–1254,  2015.  DOI: 10.
+ finding  in  sortation  centers.  In  Proceedings of the 34th 1609/aaai.v29i1.9367.
+ AAAI Conference on Artificial Intelligence,  New  York, [24]  V.  Rahmani,  N.  PelechaMulti-agent  parallel  hierarchical
+ USA, pp. 9925–9932, 2020. DOI:  10.1609/aaai.v34i06.6547. path  finding  in  navigation  meshes  (MA-HNA*).  Com-
+ [10]  H.  Ma,  J.  Yang,  L.  Cohen,  T.  K.  Kumar,  S.  Koenig.  Feas-puters & Graphics,  vol. 86,  pp. 1–14,  2020.  DOI:  10.1016/j.
+ ibility  study:  Moving  non-homogeneous  teams  in  conges-cag.2019.10.006.
+ ted  video  game  environments.  In  Proceedings of the 13th[25]  A.  Bleiweiss.  GPU  accelerated  pathfinding.  In  Proceed-
+ AAAI Conference on Artificial Intelligence and Interact- ings of the 23rd ACM SIGGRAPH/EUROGRAPHICS
+ ive Digital Entertainment,  Snowbird,  USA,  pp. 270–272, Symposium on Graphics Hardware,  Sarajevo,  Bosnia  and
+ 2017. DOI:  10.1609/aiide.v13i1.12919. Herzegovina, pp. 65–74, 2008.
+ [11]  J.  Yu,  S.  LaValle.  Structure  and  intractability  of  optimal[26] P.  E.  Hart,  N.  J.  Nilsson,  B.  Raphael.  A  formal  basis  for
+ multi-robot  path  planning  on  graphs.  In  Proceedings of thethe  heuristic  determination  of  minimum  cost  paths.  IEEE
+ 27th AAAI Conference on Artificial Intelligence,  Bellevue, Transactions on Systems Science and Cybernetics,  vol. 4,
+ USA, pp. 1443–1449, 2013. DOI:  10.1609/aaai.v27i1.8541. no. 2, pp. 100–107, 1968. DOI: 10.1109/TSSC.1968.300136.
+ [12]  H.  Ma,  C.  Tovey,  G.  Sharon,  T.  K.  S.  Kumar,  S.  Koenig.[27] T.  Standley.  Finding  optimal  solutions  to  cooperative
+ Multi-agent  path  finding  with  payload  transfers  and  thepathfinding  problems.  In  Proceedings of the 24th AAAI
+ package-exchange  robot-routing  problem.  In  ProceedingsConference on Artificial Intelligence,  Atlanta,  USA,
+
+===== PAGE 14 =====
+654 Machine Intelligence Research 22(4), August 2025
+
+ pp. 173–178, 2010. DOI:  10.1609/aaai.v24i1.7564.      E-mail: yliog@connect.ust.hk
+ [28]  P.  Surynek.  Non-refined  abstractions  in  counterexample     ORCID iD: 0000-0002-4222-9060
+
+ guided  abstraction  refinement  for  multi-agent  path  find-
+ ing.  In  Proceedings of the 35th International Conference
+ on Tools with Artificial Intelligence,  IEEE,  Atlanta,  USA, Hongji Liu  received  the  B. Eng.  degree  in
+ pp. 333–340, 2023. DOI: 10.1109/ICTAI59109.2023.00055. software  engineering  from  Sun  Yat-sen
+ University,  China  in  2019.  He  is  a  Ph. D.
+ Mingkai Tang  received  the  B. Eng.  de- degree  candidate  in  robotics  and  autonom-
+ gree  in  computer  science  and  technology ous  systems  at  the  Intelligent  Autonom-
+ engineering  from  the  Guangdong  Uni- ous  Driving  Center  (IADC),  The  Hong
+ versity  of  Technology,  China  in  2019.  He  is Kong  University  of  Science  and  Techno-
+ currently  a  Ph. D.  degree  candidate  in logy,  China,  under  the  supervision  of  Prof.
+ Computer  Science  and  Engineering,  Hong Jun Ma and Prof. Qifeng Chen.
+ Kong  University  of  Science  and  Techno-     His  research  interests  include  high-definition  map  generation,
+ logy, China. state  estimation,  and  simultaneous  localization  and  mapping
+      His  research  interests  include  multi-(SLAM).
+agent pathfinding, GPU acceleration, and planning.      E-mail: hliucq@connect.ust.hk
+     E-mail: mtangag@connect.ust.hk      ORCID iD: 0000-0003-0272-3045
+     ORCID iD: 0000-0002-5914-4178
+
+ Ren Xin  received  the  B.Eng.  degree  from Jin Wu  received  the  B. Sc.  degree  from
+ Ocean  University  of  China  (OUC),  China the  University  of  Electronic  Science  and
+ in  2018,  the  M. Sc.  degree  in  mechanical Technology  of  China  (UESTC),  China,  re-
+ engineering  from  the  Hong  Kong  Uni- ceived  the  Ph. D.  degree  from  the  Depart-
+ versity  of  Science  and  Technology ment  of  Electronic  and  Computer  Engin-
+ (HKUST),  China  in  2019.  Currently,  he  is eering,  the  Hong  Kong  University  of  Sci-
+ a  Ph.D.  degree  candidate  in  robotics  and ence  and  Technology  (HKUST),  China,
+ autonomous systems, at HKUST, China. under  the  supervision  of  Prof.  Wei  Zhang.
+      His  research  interest  is  learning-based From  2013  to  2014,  he  was  a  visiting  stu-
+and traditional planning and control for Robots. dent  with  Groep  T,  Katholieke  Universiteit  Leuven  (KU
+     E-mail: rxin@connect.ust.hk Leuven),  Belgium.  He  is  currently  with  School  of  Intelligent  Sci-
+     ORCID iD: 0000-0002-9548-5076 ence  and  Technology,  University  of  Science  and  Technology
+ Beijing,  as  a  full  professor.  He  has  co-authored  over  200  technic-
+ Chao Fang  received  the  B. Eng.  degree al  papers  in  representative  journals  and  conference  proceedings.
+ from  the  School  of  Precision  InstrumentDr.  Wu  was  a  Committee  Member  of  the  IEEE  CoDIT  confer-
+ and  Opto-Electronics  Engineering,  Tianjinence  in  2019,  the  Special  Section  Chair  of  the  IEEE  ICGNC  con-
+ University,  China  in  2019.  He  is  currentlyference  in  2021,  the  Special  Session  Chair  of  the  2023  IEEE  In-
+ a  Ph. D.  degree  candidate  in  informationternational  Conference  on  Intelligent  Transportation  Systems
+ and  communication  engineering  at(ITSC,  CCF-B),  the  Track  Chair  of  the  2024  IEEE  Internation-
+ Nanjing University, China. al  Conference  on  Consumer  Electronics  (ICCE),  the  Chair  of  the
+      His  research  interest  is  algorithm-hard-2024  IEEE  CTSoc  Gaming,  Entertainment  and  Media  (GEM)
+ ware  co-optimization  for  deep  neural  net-Conference,  the  Associate  Editor  of  the  2025  IEEE/RSJ  Confer-
+works  (DNNs),  especially  involving  exploiting  efficient  al-ence  on  Intelligent  Robotic  Systems  (IROS,  CCF-B),  the  Area
+gorithms  and  architectures  for  DNNs,  and  integrating  DNN  ac-Chair  of  the  IEEE  International  Conference  on  Acoustics,
+celerators with RISC-V processors. Speech,  and  Signal  Processing  (ICASSP,  CCF-B).  He  was  selec-
+     E-mail: fantasysee@smail.nju.edu.cn ted  as  the  World′ s  Top  2%  Scientist  by  Stanford  University  and
+     ORCID iD: 0000-0003-3430-1189 Elsevier  in  the  2020,  2021,  2022,  2023,  2024  year  round.  He  was
+ awarded  the  Outstanding  Reviewer  of  IEEE Transactions on  In-
+ strumentation  and  Measurement in  2021.  He  is  currently  a  Re-
+ Yuanhang Li  received  the  B. Sc.  degree view  Editor  of  Frontiers  in  Aerospace Engineering,  an  Associate
+ from  Xiamen  University,  China  in  2021.Editor  of  Navigation, Localization  and Timing,  and  an  invited
+ He  has  been  a  Ph. D.  degree  candidate  inguest  editor  for  several  special  issues  of  JCR-indexed  journals.
+ the  Department  of  Electronic  and  Com-He  is  also  in  the  IEEE  Consumer  Technology  Society  (CTSoc)  as
+ puter  Engineering,  Hong  Kong  Universitya Committee Member and a Publication Liaison, China.
+ of  Science  and  Technology,  China  since      His  research  interests  include  attitude/pose  estimation  in  ro-
+ 2022. botics  and  related  research  in  prototyping,  and  circuit/systems/
+       His  research  interests  include  multi-ob-mechatronics design.
+ ject  tracking,  trajectory  planning  al-     E-mail: jin_wu_uestc@hotmail.com (Corresponding author)
+gorithms, and reinforcement learning.      ORCID: 0000-0001-5930-4170

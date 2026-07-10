@@ -1,0 +1,17 @@
+build/
+.vs/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+
+*.exe
+*.dll
+*.lib
+*.exp
+*.obj
+*.pdb
+*.ilk
+*.tlog
+*.recipe
+
+__pycache__/
