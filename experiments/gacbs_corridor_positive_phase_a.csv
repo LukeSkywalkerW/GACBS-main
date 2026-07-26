@@ -1,0 +1,16 @@
+map,scenario_type,instance,agents,phase_a_geometric,phase_a_safe,phase_a_accepted,phase_a_success,phase_a_timed_out
+random-32-32-20,even,8-02.yaml,8,1,1,1,true,false
+random-32-32-20,even,12-02.yaml,12,6,6,6,true,false
+random-32-32-20,even,16-02.yaml,16,15,14,14,true,false
+random-32-32-20,even,20-02.yaml,20,30,29,29,true,false
+room-64-64-16,even,4-01.yaml,4,1,1,1,true,false
+room-64-64-16,even,8-01.yaml,8,24,16,16,false,true
+room-64-64-16,even,8-02.yaml,8,9,8,8,true,false
+room-64-64-16,even,12-01.yaml,12,24,12,12,false,true
+room-64-64-16,even,12-02.yaml,12,63,45,45,false,true
+room-64-64-16,even,16-01.yaml,16,29,25,25,false,true
+room-64-64-16,even,16-02.yaml,16,89,55,55,false,true
+room-64-64-16,even,20-01.yaml,20,47,38,38,false,true
+warehouse-10-20-10-2-1,even,8-01.yaml,8,1,1,1,true,false
+warehouse-10-20-10-2-1,even,16-01.yaml,16,6,2,2,true,false
+warehouse-10-20-10-2-1,even,16-02.yaml,16,3,1,1,true,false

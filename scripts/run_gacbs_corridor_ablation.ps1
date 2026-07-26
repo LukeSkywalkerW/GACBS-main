@@ -1,5 +1,7 @@
 param(
     [string]$DatasetRoot = "dataset_sample/movingai/cases",
+    [string]$TargetManifest = "",
+    [int]$TargetMaxCases = 0,
     [string]$OutputDirectory = "results/gacbs-corridor-ablation",
     [string]$Executable = "build/Release/main.exe",
     [ValidateSet("even", "random")]
@@ -33,6 +35,9 @@ if ($TimeLimitSeconds -le 0) {
 if ($Repetitions -le 0 -or $InstancesPerAgentCount -le 0) {
     throw "Repetitions and InstancesPerAgentCount must be positive."
 }
+if ($TargetMaxCases -lt 0) {
+    throw "TargetMaxCases must be zero (all cases) or a positive integer."
+}
 if ($Maps.Count -eq 0 -or $AgentCounts.Count -eq 0 -or
     $Algorithms.Count -eq 0) {
     throw "Maps, AgentCounts, and Algorithms must all be non-empty."
@@ -40,6 +45,8 @@ if ($Maps.Count -eq 0 -or $AgentCounts.Count -eq 0 -or
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
 $screenScript = Join-Path $PSScriptRoot "run_movingai_conflict_screen.ps1"
+$targetedScreenScript = Join-Path $PSScriptRoot `
+    "run_gacbs_targeted_screen.ps1"
 $outputPath = Join-Path $repositoryRoot $OutputDirectory
 New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
 
@@ -47,19 +54,33 @@ $allRows = @()
 foreach ($algorithm in $Algorithms) {
     $algorithmOutputDirectory = Join-Path $OutputDirectory $algorithm
     Write-Host "ablation mode: $algorithm"
-    & $screenScript `
-        -DatasetRoot $DatasetRoot `
-        -OutputDirectory $algorithmOutputDirectory `
-        -Executable $Executable `
-        -Algorithm $algorithm `
-        -ScenarioType $ScenarioType `
-        -Seed $Seed `
-        -TimeLimitSeconds $TimeLimitSeconds `
-        -Repetitions $Repetitions `
-        -AgentCounts $AgentCounts `
-        -InstancesPerAgentCount $InstancesPerAgentCount `
-        -Maps $Maps `
-        -Resume:$Resume
+    if ([string]::IsNullOrWhiteSpace($TargetManifest)) {
+        & $screenScript `
+            -DatasetRoot $DatasetRoot `
+            -OutputDirectory $algorithmOutputDirectory `
+            -Executable $Executable `
+            -Algorithm $algorithm `
+            -ScenarioType $ScenarioType `
+            -Seed $Seed `
+            -TimeLimitSeconds $TimeLimitSeconds `
+            -Repetitions $Repetitions `
+            -AgentCounts $AgentCounts `
+            -InstancesPerAgentCount $InstancesPerAgentCount `
+            -Maps $Maps `
+            -Resume:$Resume
+    } else {
+        & $targetedScreenScript `
+            -DatasetRoot $DatasetRoot `
+            -ManifestPath $TargetManifest `
+            -OutputDirectory $algorithmOutputDirectory `
+            -Executable $Executable `
+            -Algorithm $algorithm `
+            -Seed $Seed `
+            -TimeLimitSeconds $TimeLimitSeconds `
+            -Repetitions $Repetitions `
+            -MaxCases $TargetMaxCases `
+            -Resume:$Resume
+    }
     if (-not $?) {
         throw "Ablation batch failed for $algorithm"
     }

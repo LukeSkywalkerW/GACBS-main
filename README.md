@@ -183,6 +183,16 @@ to geometric candidates, safe-interval candidates, and finally accepted
 corridor splits. The complete experimental protocol is in
 `experiments/gacbs_corridor_ablation_protocol.md`.
 
+To rerun only the 15 Phase A instances that produced accepted corridor
+constraints:
+
+```powershell
+.\scripts\run_gacbs_corridor_ablation.ps1 `
+  -TargetManifest experiments/gacbs_corridor_positive_phase_a.csv `
+  -OutputDirectory results/gacbs-corridor-positive-60s-seed1 `
+  -TimeLimitSeconds 60
+```
+
 ```powershell
 .\build\Release\main.exe `
   --input .\dataset_sample\corridor\corridor-swap-2.yaml `

@@ -67,6 +67,22 @@ longer time limit. Runtime conclusions must be based on normal runs or on
 equally instrumented modes. Report paired medians and bootstrap confidence
 intervals in addition to means.
 
+Before the full confirmatory matrix, the 15 Phase A positive instances are
+stored in `experiments/gacbs_corridor_positive_phase_a.csv`. Run the
+three-mode, 60-second targeted validation with:
+
+```powershell
+.\scripts\run_gacbs_corridor_ablation.ps1 `
+  -TargetManifest experiments/gacbs_corridor_positive_phase_a.csv `
+  -OutputDirectory results/gacbs-corridor-positive-60s-seed1 `
+  -TimeLimitSeconds 60 `
+  -Seed 1
+```
+
+This produces 15 cases x 3 modes = 45 runs. It is a mechanism-focused
+positive subset and must not replace the unbiased benchmark when reporting
+overall success rates.
+
 ## Correctness and performance checks
 
 - On every instance solved by all three modes, require identical optimal cost.

@@ -8,6 +8,7 @@ param(
     [double]$TimeLimitSeconds = 60,
     [int]$Repetitions = 1,
     [int[]]$AgentCounts = @(),
+    [string[]]$InstanceNames = @(),
     [int]$MaxInstances = 0,
     [int]$MaxInstancesPerAgentCount = 0,
     [switch]$Resume
@@ -57,6 +58,15 @@ if ($AgentCounts.Count -gt 0) {
     $instances = $instances | Where-Object {
         $agentCount = [int](([IO.Path]::GetFileNameWithoutExtension($_.Name) -split '-')[0])
         $AgentCounts -contains $agentCount
+    }
+}
+if ($InstanceNames.Count -gt 0) {
+    $requestedNames = @{}
+    foreach ($name in $InstanceNames) {
+        $requestedNames[$name.ToLowerInvariant()] = $true
+    }
+    $instances = $instances | Where-Object {
+        $requestedNames.ContainsKey($_.Name.ToLowerInvariant())
     }
 }
 if ($MaxInstances -gt 0) {
