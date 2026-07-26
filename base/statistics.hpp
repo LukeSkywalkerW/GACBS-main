@@ -40,6 +40,20 @@ class Statistics {
     agent_path_pool_size_ = 0;
     vertex_constraint_pool_size_ = 0;
     edge_constraint_pool_size_ = 0;
+
+    high_level_state_audit_time_ = 0;
+    high_level_state_audit_total_node_count_ = 0;
+    high_level_state_audit_unique_state_count_ = 0;
+    high_level_state_audit_exact_duplicate_count_ = 0;
+    high_level_state_audit_signature_candidate_group_count_ = 0;
+    high_level_state_audit_fingerprint_collision_group_count_ = 0;
+    high_level_state_audit_fingerprint_collision_node_count_ = 0;
+    high_level_state_audit_exact_compare_pair_count_ = 0;
+    high_level_state_audit_constraint_atom_sum_ = 0;
+    high_level_state_audit_constraint_atom_max_ = 0;
+    high_level_state_audit_self_check_passed_ = false;
+    high_level_state_audit_distinct_check_performed_ = false;
+    high_level_state_audit_distinct_check_passed_ = false;
   }
 
   void AddLowLevelSearchTime(double time) {
@@ -118,6 +132,38 @@ class Statistics {
         static_cast<std::uint64_t>(vertex_constraint_pool_size);
     edge_constraint_pool_size_ = edge_constraint_pool_size < 0 ? 0 :
         static_cast<std::uint64_t>(edge_constraint_pool_size);
+  }
+  void SetHighLevelStateAudit(
+      double audit_time_seconds, std::uint64_t total_node_count,
+      std::uint64_t unique_state_count,
+      std::uint64_t exact_duplicate_count,
+      std::uint64_t signature_candidate_group_count,
+      std::uint64_t fingerprint_collision_group_count,
+      std::uint64_t fingerprint_collision_node_count,
+      std::uint64_t exact_compare_pair_count,
+      std::uint64_t constraint_atom_sum,
+      std::uint64_t constraint_atom_max,
+      bool self_check_passed,
+      bool distinct_check_performed,
+      bool distinct_check_passed) {
+    high_level_state_audit_time_ = audit_time_seconds;
+    high_level_state_audit_total_node_count_ = total_node_count;
+    high_level_state_audit_unique_state_count_ = unique_state_count;
+    high_level_state_audit_exact_duplicate_count_ = exact_duplicate_count;
+    high_level_state_audit_signature_candidate_group_count_ =
+        signature_candidate_group_count;
+    high_level_state_audit_fingerprint_collision_group_count_ =
+        fingerprint_collision_group_count;
+    high_level_state_audit_fingerprint_collision_node_count_ =
+        fingerprint_collision_node_count;
+    high_level_state_audit_exact_compare_pair_count_ =
+        exact_compare_pair_count;
+    high_level_state_audit_constraint_atom_sum_ = constraint_atom_sum;
+    high_level_state_audit_constraint_atom_max_ = constraint_atom_max;
+    high_level_state_audit_self_check_passed_ = self_check_passed;
+    high_level_state_audit_distinct_check_performed_ =
+        distinct_check_performed;
+    high_level_state_audit_distinct_check_passed_ = distinct_check_passed;
   }
 
 
@@ -201,6 +247,48 @@ class Statistics {
   std::uint64_t edge_constraint_pool_size() const {
     return edge_constraint_pool_size_;
   }
+  double high_level_state_audit_time() const {
+    return high_level_state_audit_time_;
+  }
+  std::uint64_t high_level_state_audit_total_node_count() const {
+    return high_level_state_audit_total_node_count_;
+  }
+  std::uint64_t high_level_state_audit_unique_state_count() const {
+    return high_level_state_audit_unique_state_count_;
+  }
+  std::uint64_t high_level_state_audit_exact_duplicate_count() const {
+    return high_level_state_audit_exact_duplicate_count_;
+  }
+  std::uint64_t high_level_state_audit_signature_candidate_group_count()
+      const {
+    return high_level_state_audit_signature_candidate_group_count_;
+  }
+  std::uint64_t high_level_state_audit_fingerprint_collision_group_count()
+      const {
+    return high_level_state_audit_fingerprint_collision_group_count_;
+  }
+  std::uint64_t high_level_state_audit_fingerprint_collision_node_count()
+      const {
+    return high_level_state_audit_fingerprint_collision_node_count_;
+  }
+  std::uint64_t high_level_state_audit_exact_compare_pair_count() const {
+    return high_level_state_audit_exact_compare_pair_count_;
+  }
+  std::uint64_t high_level_state_audit_constraint_atom_sum() const {
+    return high_level_state_audit_constraint_atom_sum_;
+  }
+  std::uint64_t high_level_state_audit_constraint_atom_max() const {
+    return high_level_state_audit_constraint_atom_max_;
+  }
+  bool high_level_state_audit_self_check_passed() const {
+    return high_level_state_audit_self_check_passed_;
+  }
+  bool high_level_state_audit_distinct_check_performed() const {
+    return high_level_state_audit_distinct_check_performed_;
+  }
+  bool high_level_state_audit_distinct_check_passed() const {
+    return high_level_state_audit_distinct_check_passed_;
+  }
 
  private:
   double low_level_search_time_;
@@ -234,4 +322,18 @@ class Statistics {
   std::uint64_t agent_path_pool_size_;
   std::uint64_t vertex_constraint_pool_size_;
   std::uint64_t edge_constraint_pool_size_;
+
+  double high_level_state_audit_time_;
+  std::uint64_t high_level_state_audit_total_node_count_;
+  std::uint64_t high_level_state_audit_unique_state_count_;
+  std::uint64_t high_level_state_audit_exact_duplicate_count_;
+  std::uint64_t high_level_state_audit_signature_candidate_group_count_;
+  std::uint64_t high_level_state_audit_fingerprint_collision_group_count_;
+  std::uint64_t high_level_state_audit_fingerprint_collision_node_count_;
+  std::uint64_t high_level_state_audit_exact_compare_pair_count_;
+  std::uint64_t high_level_state_audit_constraint_atom_sum_;
+  std::uint64_t high_level_state_audit_constraint_atom_max_;
+  bool high_level_state_audit_self_check_passed_;
+  bool high_level_state_audit_distinct_check_performed_;
+  bool high_level_state_audit_distinct_check_passed_;
 };

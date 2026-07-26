@@ -1,4 +1,5 @@
 #include <fstream>
+#include <cstdint>
 #include <iostream>
 #include <unordered_set>
 #include <algorithm>
@@ -88,6 +89,8 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
   out << "    conflict_detection: " << stats.conflict_time() << std::endl;
   out << "    low_level_search: " << stats.low_level_search_time()
       << std::endl;
+  out << "    state_audit: " << stats.high_level_state_audit_time()
+      << std::endl;
   out << "  high_level:" << std::endl;
   out << "    heap_pops: " << stats.high_level_heap_pop_count()
       << std::endl;
@@ -140,6 +143,49 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << stats.vertex_constraint_pool_size() << std::endl;
   out << "    edge_constraints_materialized: "
       << stats.edge_constraint_pool_size() << std::endl;
+  const std::uint64_t audited_node_count =
+      stats.high_level_state_audit_total_node_count();
+  const double duplicate_ratio = audited_node_count == 0 ? 0.0 :
+      static_cast<double>(stats.high_level_state_audit_exact_duplicate_count()) /
+          audited_node_count;
+  const double mean_constraint_atom_count = audited_node_count == 0 ? 0.0 :
+      static_cast<double>(stats.high_level_state_audit_constraint_atom_sum()) /
+          audited_node_count;
+  out << "  state_audit:" << std::endl;
+  out << "    total_materialized_nodes: " << audited_node_count << std::endl;
+  out << "    exact_unique_constraint_states: "
+      << stats.high_level_state_audit_unique_state_count() << std::endl;
+  out << "    exact_duplicate_nodes: "
+      << stats.high_level_state_audit_exact_duplicate_count() << std::endl;
+  out << "    exact_duplicate_ratio: " << duplicate_ratio << std::endl;
+  out << "    dual_hash_candidate_groups: "
+      << stats.high_level_state_audit_signature_candidate_group_count()
+      << std::endl;
+  out << "    dual_hash_collision_groups: "
+      << stats.high_level_state_audit_fingerprint_collision_group_count()
+      << std::endl;
+  out << "    dual_hash_collision_nodes: "
+      << stats.high_level_state_audit_fingerprint_collision_node_count()
+      << std::endl;
+  out << "    exact_compare_pairs: "
+      << stats.high_level_state_audit_exact_compare_pair_count() << std::endl;
+  out << "    constraint_atoms_sum: "
+      << stats.high_level_state_audit_constraint_atom_sum() << std::endl;
+  out << "    constraint_atoms_max: "
+      << stats.high_level_state_audit_constraint_atom_max() << std::endl;
+  out << "    constraint_atoms_mean: " << mean_constraint_atom_count
+      << std::endl;
+  out << "    self_comparison_passed: "
+      << (stats.high_level_state_audit_self_check_passed() ? "true" : "false")
+      << std::endl;
+  out << "    distinct_state_check_performed: "
+      << (stats.high_level_state_audit_distinct_check_performed() ? "true" :
+          "false")
+      << std::endl;
+  out << "    distinct_state_check_passed: "
+      << (stats.high_level_state_audit_distinct_check_passed() ? "true" :
+          "false")
+      << std::endl;
   return true;
 }
 

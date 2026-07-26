@@ -83,6 +83,12 @@ It is also written when planning is unsuccessful.
 not the strict number of node expansions; constraint-pool counts likewise
 include entries copied from parent CT nodes.
 
+The `state_audit` section is a post-search, read-only audit of every
+materialized CT node. It groups nodes with a dual 64-bit constraint fingerprint
+and then compares every candidate pair atom by atom, so a hash match alone is
+never reported as a duplicate. The audit does not prune or alter the returned
+solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
+
 CBSH2-RTC options can be overridden at runtime:
 ```powershell
 .\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output-cbsh2-cg.yaml -a cbsh2 --cbsh2-heuristics CG

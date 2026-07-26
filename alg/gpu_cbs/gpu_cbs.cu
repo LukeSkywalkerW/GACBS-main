@@ -1,7 +1,13 @@
 
 #define PATH_CAPACITY 2048
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <vector>
+
 #include "alg/gpu_conf.h"
 #include "alg/gpu_cbs/gpu_cbs.cuh"
+#include "alg/gpu_cbs/hl_constraint_state.cuh"
 #include "base/statistics.hpp"
 namespace gpu_cbs {
 
@@ -28,6 +34,220 @@ __global__ void SnapshotGACBSResourceUsage(GPUCBSData *data,
   usage->vertex_constraint_pool_size = data->vertex_constraints_pool->size();
   usage->edge_constraint_pool_size = data->edge_constraints_pool->size();
 }
+
+namespace {
+
+struct HostHLStateFingerprint {
+  unsigned long long primary;
+  unsigned long long secondary;
+  int constraint_atom_count;
+  int node_id;
+};
+
+struct HLStateFingerprintGroup {
+  size_t begin;
+  size_t end;
+  size_t first_pair_offset;
+};
+
+bool SameFingerprint(const HostHLStateFingerprint &lhs,
+                     const HostHLStateFingerprint &rhs) {
+  return lhs.primary == rhs.primary && lhs.secondary == rhs.secondary &&
+         lhs.constraint_atom_count == rhs.constraint_atom_count;
+}
+
+bool FingerprintLess(const HostHLStateFingerprint &lhs,
+                     const HostHLStateFingerprint &rhs) {
+  if (lhs.primary != rhs.primary) return lhs.primary < rhs.primary;
+  if (lhs.secondary != rhs.secondary) return lhs.secondary < rhs.secondary;
+  if (lhs.constraint_atom_count != rhs.constraint_atom_count) {
+    return lhs.constraint_atom_count < rhs.constraint_atom_count;
+  }
+  return lhs.node_id < rhs.node_id;
+}
+
+std::vector<unsigned char> CompareExactHLStatePairs(
+    GPUCBSData *data, const std::vector<HLStatePair> &pairs) {
+  std::vector<unsigned char> same_state(pairs.size(), 0);
+  if (pairs.empty()) return same_state;
+
+  HLStatePair *gpu_pairs;
+  unsigned char *gpu_same_state;
+  CHECK(cudaMalloc(&gpu_pairs, pairs.size() * sizeof(HLStatePair)));
+  CHECK(cudaMalloc(&gpu_same_state, pairs.size() * sizeof(unsigned char)));
+  CHECK(cudaMemcpy(gpu_pairs, pairs.data(),
+                   pairs.size() * sizeof(HLStatePair),
+                   cudaMemcpyHostToDevice));
+  constexpr int kAuditBlockSize = 256;
+  const int grid_size = static_cast<int>(
+      (pairs.size() + kAuditBlockSize - 1) / kAuditBlockSize);
+  CompareHLConstraintStatePairs<<<grid_size, kAuditBlockSize>>>(
+      data, gpu_pairs, static_cast<int>(pairs.size()), gpu_same_state);
+  CHECK(cudaMemcpy(same_state.data(), gpu_same_state,
+                   pairs.size() * sizeof(unsigned char),
+                   cudaMemcpyDeviceToHost));
+  CHECK(cudaFree(gpu_pairs));
+  CHECK(cudaFree(gpu_same_state));
+  return same_state;
+}
+
+void AuditExactHLConstraintStates(GPUCBSData *data, int node_count) {
+  const auto audit_start = std::chrono::steady_clock::now();
+  std::uint64_t exact_unique_state_count = 0;
+  std::uint64_t exact_duplicate_count = 0;
+  std::uint64_t signature_candidate_group_count = 0;
+  std::uint64_t fingerprint_collision_group_count = 0;
+  std::uint64_t fingerprint_collision_node_count = 0;
+  std::uint64_t exact_compare_pair_count = 0;
+  std::uint64_t constraint_atom_sum = 0;
+  std::uint64_t constraint_atom_max = 0;
+  bool self_check_passed = false;
+  bool distinct_check_performed = false;
+  bool distinct_check_passed = false;
+
+  if (node_count > 0) {
+    HLStateFingerprint *gpu_fingerprints;
+    CHECK(cudaMalloc(&gpu_fingerprints,
+                     static_cast<size_t>(node_count) *
+                         sizeof(HLStateFingerprint)));
+    constexpr int kAuditBlockSize = 256;
+    const int grid_size = (node_count + kAuditBlockSize - 1) /
+                          kAuditBlockSize;
+    ComputeHLStateFingerprints<<<grid_size, kAuditBlockSize>>>(
+        data, gpu_fingerprints, node_count);
+
+    std::vector<HLStateFingerprint> gpu_fingerprint_values(node_count);
+    CHECK(cudaMemcpy(gpu_fingerprint_values.data(), gpu_fingerprints,
+                     static_cast<size_t>(node_count) *
+                         sizeof(HLStateFingerprint),
+                     cudaMemcpyDeviceToHost));
+    CHECK(cudaFree(gpu_fingerprints));
+
+    const std::vector<unsigned char> self_check = CompareExactHLStatePairs(
+        data, std::vector<HLStatePair>{HLStatePair{0, 0}});
+    self_check_passed = self_check.size() == 1 && self_check[0] != 0;
+    for (int node_id = 1; node_id < node_count; ++node_id) {
+      const HLStateFingerprint &first = gpu_fingerprint_values[0];
+      const HLStateFingerprint &candidate =
+          gpu_fingerprint_values[node_id];
+      if (first.primary == candidate.primary &&
+          first.secondary == candidate.secondary &&
+          first.constraint_atom_count == candidate.constraint_atom_count) {
+        continue;
+      }
+      const std::vector<unsigned char> distinct_check =
+          CompareExactHLStatePairs(
+              data, std::vector<HLStatePair>{HLStatePair{0, node_id}});
+      distinct_check_performed = true;
+      distinct_check_passed =
+          distinct_check.size() == 1 && distinct_check[0] == 0;
+      break;
+    }
+
+    std::vector<HostHLStateFingerprint> fingerprints;
+    fingerprints.reserve(node_count);
+    for (int node_id = 0; node_id < node_count; ++node_id) {
+      const HLStateFingerprint fingerprint = gpu_fingerprint_values[node_id];
+      fingerprints.push_back(HostHLStateFingerprint{
+          fingerprint.primary, fingerprint.secondary,
+          fingerprint.constraint_atom_count, node_id});
+      const std::uint64_t atom_count =
+          fingerprint.constraint_atom_count < 0 ? 0 :
+          static_cast<std::uint64_t>(fingerprint.constraint_atom_count);
+      constraint_atom_sum += atom_count;
+      constraint_atom_max = std::max(constraint_atom_max, atom_count);
+    }
+    std::sort(fingerprints.begin(), fingerprints.end(), FingerprintLess);
+
+    std::vector<HLStateFingerprintGroup> candidate_groups;
+    std::vector<HLStatePair> first_pass_pairs;
+    for (size_t begin = 0; begin < fingerprints.size();) {
+      size_t end = begin + 1;
+      while (end < fingerprints.size() &&
+             SameFingerprint(fingerprints[begin], fingerprints[end])) {
+        ++end;
+      }
+      if (end - begin > 1) {
+        const size_t pair_offset = first_pass_pairs.size();
+        const int first_node_id = fingerprints[begin].node_id;
+        for (size_t index = begin + 1; index < end; ++index) {
+          first_pass_pairs.push_back(
+              HLStatePair{first_node_id, fingerprints[index].node_id});
+        }
+        candidate_groups.push_back(
+            HLStateFingerprintGroup{begin, end, pair_offset});
+      }
+      begin = end;
+    }
+
+    exact_unique_state_count = static_cast<std::uint64_t>(node_count);
+    signature_candidate_group_count = candidate_groups.size();
+    exact_compare_pair_count = first_pass_pairs.size();
+    const std::vector<unsigned char> first_pass_results =
+        CompareExactHLStatePairs(data, first_pass_pairs);
+
+    for (const HLStateFingerprintGroup &group : candidate_groups) {
+      std::vector<int> unresolved_nodes;
+      const size_t candidate_count = group.end - group.begin - 1;
+      for (size_t offset = 0; offset < candidate_count; ++offset) {
+        const int node_id = fingerprints[group.begin + offset + 1].node_id;
+        if (first_pass_results[group.first_pair_offset + offset] != 0) {
+          ++exact_duplicate_count;
+        } else {
+          unresolved_nodes.push_back(node_id);
+        }
+      }
+      if (unresolved_nodes.empty()) continue;
+
+      ++fingerprint_collision_group_count;
+      fingerprint_collision_node_count += unresolved_nodes.size();
+      std::vector<int> residual_representatives;
+      for (const int node_id : unresolved_nodes) {
+        if (residual_representatives.empty()) {
+          residual_representatives.push_back(node_id);
+          continue;
+        }
+
+        std::vector<HLStatePair> residual_pairs;
+        residual_pairs.reserve(residual_representatives.size());
+        for (const int representative : residual_representatives) {
+          residual_pairs.push_back(HLStatePair{representative, node_id});
+        }
+        exact_compare_pair_count += residual_pairs.size();
+        const std::vector<unsigned char> residual_results =
+            CompareExactHLStatePairs(data, residual_pairs);
+        bool is_duplicate = false;
+        for (const unsigned char is_same : residual_results) {
+          if (is_same != 0) {
+            is_duplicate = true;
+            break;
+          }
+        }
+        if (is_duplicate) {
+          ++exact_duplicate_count;
+        } else {
+          residual_representatives.push_back(node_id);
+        }
+      }
+    }
+    exact_unique_state_count -= exact_duplicate_count;
+  }
+
+  const auto audit_end = std::chrono::steady_clock::now();
+  const double audit_time_seconds =
+      std::chrono::duration_cast<std::chrono::duration<double>>(
+          audit_end - audit_start)
+          .count();
+  Statistics::GetInstance().SetHighLevelStateAudit(
+      audit_time_seconds, node_count < 0 ? 0 :
+      static_cast<std::uint64_t>(node_count), exact_unique_state_count,
+      exact_duplicate_count, signature_candidate_group_count,
+      fingerprint_collision_group_count, fingerprint_collision_node_count,
+      exact_compare_pair_count, constraint_atom_sum, constraint_atom_max,
+      self_check_passed, distinct_check_performed, distinct_check_passed);
+}
+
+}  // namespace
 
 bool GPUCBS::Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution) {
@@ -101,6 +321,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
         cpu_resource_usage.agent_path_pool_size,
         cpu_resource_usage.vertex_constraint_pool_size,
         cpu_resource_usage.edge_constraint_pool_size);
+    AuditExactHLConstraintStates(
+        gpu_data, cpu_resource_usage.high_level_node_pool_size);
     CHECK(cudaFree(gpu_resource_usage));
   }
 
