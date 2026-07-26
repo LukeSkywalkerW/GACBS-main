@@ -67,6 +67,22 @@ Examples:
 .\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output-cbsh2-sipp.yaml -a cbsh2_sipp
 ```
 
+### GACBS baseline diagnostics
+
+To collect the first-stage, non-invasive GACBS diagnostics without changing
+the normal solution YAML schema, pass a separate output path:
+
+```powershell
+.\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output.yaml -a gacbs --gacbs-diagnostics gacbs-diagnostics.yaml
+```
+
+The diagnostics file records high-level CT expansion, conflict and split
+counts, low-level replanning outcomes, and cumulative constraint-pool usage.
+It is also written when planning is unsuccessful.
+`replan_node_pool_entries_*` measures allocated low-level node-pool entries,
+not the strict number of node expansions; constraint-pool counts likewise
+include entries copied from parent CT nodes.
+
 CBSH2-RTC options can be overridden at runtime:
 ```powershell
 .\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output-cbsh2-cg.yaml -a cbsh2 --cbsh2-heuristics CG

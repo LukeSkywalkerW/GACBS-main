@@ -10,8 +10,30 @@ __global__ void SetupRandomSeed(int seed, curandState* states) {
   curand_init(seed, thread_id, 0, &states[thread_id]);
 }
 
+struct GACBSResourceUsage {
+  int high_level_node_pool_size;
+  int agent_constraint_range_pool_size;
+  int agent_path_pool_size;
+  int vertex_constraint_pool_size;
+  int edge_constraint_pool_size;
+};
+
+__global__ void SnapshotGACBSResourceUsage(GPUCBSData *data,
+                                            GACBSResourceUsage *usage) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  usage->high_level_node_pool_size = data->hl_node_pool->GetSize();
+  usage->agent_constraint_range_pool_size =
+      data->agent_constraint_range_pool->GetSize();
+  usage->agent_path_pool_size = data->agent_path_pool->GetSize();
+  usage->vertex_constraint_pool_size = data->vertex_constraints_pool->size();
+  usage->edge_constraint_pool_size = data->edge_constraints_pool->size();
+}
+
 bool GPUCBS::Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution) {
+  Statistics::GetInstance().Reset();
+  Statistics::GetInstance().SetInitialLowLevelTaskCount(agents.size());
+
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
   int path_capacity = PATH_CAPACITY;
@@ -65,6 +87,22 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   NEW_GPU_CBS_DATA(GPUCBSData, gpu_data, cpu_data);
 
   bool res = CoreSearch(agents, solution, gpu_data);
+
+  if (collect_diagnostics_) {
+    GACBSResourceUsage cpu_resource_usage;
+    GACBSResourceUsage *gpu_resource_usage;
+    CHECK(cudaMalloc(&gpu_resource_usage, sizeof(GACBSResourceUsage)));
+    SnapshotGACBSResourceUsage<<<1, 1>>>(gpu_data, gpu_resource_usage);
+    CHECK(cudaMemcpy(&cpu_resource_usage, gpu_resource_usage,
+                     sizeof(GACBSResourceUsage), cudaMemcpyDeviceToHost));
+    Statistics::GetInstance().SetHighLevelResourceUsage(
+        cpu_resource_usage.high_level_node_pool_size,
+        cpu_resource_usage.agent_constraint_range_pool_size,
+        cpu_resource_usage.agent_path_pool_size,
+        cpu_resource_usage.vertex_constraint_pool_size,
+        cpu_resource_usage.edge_constraint_pool_size);
+    CHECK(cudaFree(gpu_resource_usage));
+  }
 
   cudaFree(cpu_data.hl_heap);
   cudaFree(cpu_data.hl_node_pool);
@@ -995,7 +1033,9 @@ __global__ void AssignNodeToTask(GPUCBSData *data, int *idle_block_id,
 __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
                            bool *is_out_of_memory,
                            int *low_level_node_num) {
-  *low_level_node_num = data->ll_node_pool->GetSize(*finish_task_id);
+  int low_level_node_pool_entries =
+      data->ll_node_pool->GetSize(*finish_task_id);
+  *low_level_node_num = low_level_node_pool_entries;
   auto *hl_node_pool = data->hl_node_pool;
   auto *task = data->task_list->GetDataPtr(*finish_task_id);
   auto &hl_node = hl_node_pool->GetData(task->hl_node_id);
@@ -1003,6 +1043,7 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
   if (agent_path_pool->GetData(hl_node.agent_path_range.l + task->agent_id).l ==
       -1) {
     // printf("low_level plan not successful\n");
+    *low_level_node_num = -low_level_node_pool_entries - 1;
     task->state = TaskState::kIdle;
     return;
   }
@@ -1016,6 +1057,7 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
   //     agent_path_pool->GetData(hl_node.agent_path_range.l + task->agent_id).r);
   if (res == false) {
     printf("hl_heap is out of memory");
+    *low_level_node_num = -low_level_node_pool_entries - 1;
     *is_out_of_memory = true;
     return;
   }
@@ -1382,10 +1424,13 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         break;
       }
       if (cpu_status == 1) {
+        Statistics::GetInstance().AddHighLevelHeapPop();
         if (cpu_current_cost >= min_cost) {
+          Statistics::GetInstance().AddHighLevelHeapCostBoundClear();
           ClearHeap<<<1, 1>>>(data);
           break;
         }
+        Statistics::GetInstance().AddHighLevelConflictCheck();
         CHECK(cudaMemset(gpu_is_have_work_task, 0, sizeof(bool)));
         cudaEventRecord(start, 0); 
         InitFirstConflictTime<<<1, 1>>>(gpu_first_conflict_time);
@@ -1397,6 +1442,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         // printf("  cpu_first_conflict_time:%d type= %d\n", 
         //        cpu_first_conflict_time / 2, cpu_first_conflict_time % 2);
         if (cpu_first_conflict_time == INT_MAX) {
+          Statistics::GetInstance().AddHighLevelConflictFreeNode();
           cudaEventRecord(end, 0);
           cudaEventSynchronize(end);
           float run_time;
@@ -1416,15 +1462,23 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         float run_time;
         cudaEventElapsedTime(&run_time, start, end);
         Statistics::GetInstance().AddConflictTime(run_time/1000.0);
+        Statistics::GetInstance().AddHighLevelSplit(
+            cpu_first_conflict_time % 2 == 0, cpu_first_conflict_time / 2);
 
         BuildNewHLNode<<<2, BLOCK_DIM>>>(data, gpu_current_hl_node_id,
                                          gpu_is_error);
         ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+        Statistics::GetInstance().AddHighLevelChildrenCreated(2);
       } else {
-        if (cpu_current_cost >= min_cost) continue;
+        Statistics::GetInstance().AddHighLevelBufferNodeSelected();
+        if (cpu_current_cost >= min_cost) {
+          Statistics::GetInstance().AddHighLevelBufferCostBoundSkip();
+          continue;
+        }
       }
       AssignNodeToTask<<<1, 1>>>(data, gpu_idle_block_id,
                                  gpu_current_hl_node_id);
+      Statistics::GetInstance().AddLowLevelReplanTaskAssigned();
     }
     if (!cpu_is_have_work_task) break;
     cudaEventRecord(start, 0);
@@ -1435,6 +1489,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     float run_time;
     cudaEventElapsedTime(&run_time, start, end);
     Statistics::GetInstance().AddLowLevelSearchTime(run_time/1000.0);
+    Statistics::GetInstance().AddLowLevelSearchBatch();
     ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
     // Filling Stage
     while (true) {
@@ -1447,6 +1502,12 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                            gpu_low_level_node_num);
       CHECK(cudaMemcpy(&cpu_low_level_node_num, gpu_low_level_node_num,
                          sizeof(int), cudaMemcpyDeviceToHost));
+      const bool cpu_low_level_task_has_path = cpu_low_level_node_num >= 0;
+      const int cpu_low_level_node_pool_entries =
+          cpu_low_level_task_has_path ? cpu_low_level_node_num :
+          -cpu_low_level_node_num - 1;
+      Statistics::GetInstance().AddLowLevelReplanTaskCompleted(
+          cpu_low_level_task_has_path, cpu_low_level_node_pool_entries);
       ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
     }
   }

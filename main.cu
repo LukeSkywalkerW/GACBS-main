@@ -64,6 +64,85 @@ bool ValidateChoice(const std::string& name, const std::string& value,
   return false;
 }
 
+bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
+                           double runtime_seconds, int final_cost,
+                           int final_makespan) {
+  std::ofstream out(output_file);
+  if (!out.is_open()) {
+    std::cerr << "failed to write GACBS diagnostics: " << output_file
+              << std::endl;
+    return false;
+  }
+
+  const Statistics& stats = Statistics::GetInstance();
+  out << "schema_version: 1" << std::endl;
+  out << "method: GACBS" << std::endl;
+  out << "final_success: " << (final_success ? "true" : "false")
+      << std::endl;
+  out << "final_cost: " << final_cost << std::endl;
+  out << "final_makespan: " << final_makespan << std::endl;
+  out << "metrics:" << std::endl;
+  out << "  timing_seconds:" << std::endl;
+  out << "    end_to_end: " << runtime_seconds << std::endl;
+  out << "    initialization: " << stats.initialize_time() << std::endl;
+  out << "    conflict_detection: " << stats.conflict_time() << std::endl;
+  out << "    low_level_search: " << stats.low_level_search_time()
+      << std::endl;
+  out << "  high_level:" << std::endl;
+  out << "    heap_pops: " << stats.high_level_heap_pop_count()
+      << std::endl;
+  out << "    buffer_nodes_selected: "
+      << stats.high_level_buffer_selected_count() << std::endl;
+  out << "    conflict_checks: " << stats.high_level_conflict_check_count()
+      << std::endl;
+  out << "    conflict_free_nodes: " << stats.high_level_conflict_free_count()
+      << std::endl;
+  out << "    split_events: " << stats.high_level_split_count() << std::endl;
+  out << "    vertex_conflicts: "
+      << stats.high_level_vertex_conflict_count() << std::endl;
+  out << "    edge_conflicts: " << stats.high_level_edge_conflict_count()
+      << std::endl;
+  out << "    children_materialized: "
+      << stats.high_level_children_created_count() << std::endl;
+  out << "    heap_cost_bound_clear_events: "
+      << stats.high_level_heap_cost_bound_clear_count() << std::endl;
+  out << "    buffer_cost_bound_skip_events: "
+      << stats.high_level_buffer_cost_bound_skip_count() << std::endl;
+  out << "    first_conflict_time_sum: " << stats.first_conflict_time_sum()
+      << std::endl;
+  out << "    first_conflict_time_max: " << stats.first_conflict_time_max()
+      << std::endl;
+  out << "  low_level:" << std::endl;
+  out << "    initial_tasks: " << stats.initial_low_level_task_count()
+      << std::endl;
+  out << "    replan_tasks_assigned: "
+      << stats.low_level_replan_task_assigned_count() << std::endl;
+  out << "    search_batches: " << stats.low_level_search_batch_count()
+      << std::endl;
+  out << "    replan_tasks_completed: "
+      << stats.low_level_replan_task_completed_count() << std::endl;
+  out << "    replan_tasks_succeeded: "
+      << stats.low_level_replan_task_succeeded_count() << std::endl;
+  out << "    replan_tasks_infeasible: "
+      << stats.low_level_replan_task_infeasible_count() << std::endl;
+  out << "    replan_node_pool_entries_total: "
+      << stats.low_level_replan_node_count() << std::endl;
+  out << "    replan_node_pool_entries_max: "
+      << stats.low_level_replan_node_count_max() << std::endl;
+  out << "  resource_usage:" << std::endl;
+  out << "    high_level_nodes_materialized: "
+      << stats.high_level_node_pool_size() << std::endl;
+  out << "    agent_constraint_ranges_materialized: "
+      << stats.agent_constraint_range_pool_size() << std::endl;
+  out << "    agent_path_ranges_materialized: "
+      << stats.agent_path_pool_size() << std::endl;
+  out << "    vertex_constraints_materialized: "
+      << stats.vertex_constraint_pool_size() << std::endl;
+  out << "    edge_constraints_materialized: "
+      << stats.edge_constraint_pool_size() << std::endl;
+  return true;
+}
+
 int main(int argc, char* argv[]) {
   // GPUMemoryLimitSetting();
 
@@ -71,6 +150,7 @@ int main(int argc, char* argv[]) {
   po::options_description desc("Allowed options");
   std::string inputFile;
   std::string outputFile;
+  std::string gacbs_diagnostics_file;
   std::string alg_name = "gacbs";
   float suboptimality = 1.5f;
   size_t max_task_assignments = 1000000000u;
@@ -92,6 +172,8 @@ int main(int argc, char* argv[]) {
       "input file (YAML)")("output,o",
                            po::value<std::string>(&outputFile)->required(),
                            "output file (YAML)")(
+      "gacbs-diagnostics", po::value<std::string>(&gacbs_diagnostics_file),
+      "write GACBS baseline diagnostics to this YAML file")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
       "algorithm: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
       "cbsh2, cbsh2_sipp, cbsh2_basic")(
@@ -134,12 +216,11 @@ int main(int argc, char* argv[]) {
   po::variables_map vm;
   try {
     po::store(po::parse_command_line(argc, argv, desc), vm);
-    po::notify(vm);
-
     if (vm.count("help") != 0u) {
       std::cout << desc << "\n";
       return 0;
     }
+    po::notify(vm);
   } catch (po::error& e) {
     std::cerr << e.what() << std::endl << std::endl;
     std::cerr << desc << std::endl;
@@ -148,6 +229,12 @@ int main(int argc, char* argv[]) {
 
   if (suboptimality < 1.0f) {
     std::cerr << "suboptimality must be >= 1.0" << std::endl;
+    return 1;
+  }
+  if (!gacbs_diagnostics_file.empty() &&
+      gacbs_diagnostics_file == outputFile) {
+    std::cerr << "gacbs-diagnostics must not overwrite the solution output"
+              << std::endl;
     return 1;
   }
 
@@ -271,7 +358,7 @@ int main(int argc, char* argv[]) {
 
   const Environment env(dimx, dimy, obstacles);
   Solver solver(env, alg_name, suboptimality, max_task_assignments,
-                cbsh2_options);
+                cbsh2_options, !gacbs_diagnostics_file.empty());
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
               << ". Supported algorithms: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, "
@@ -280,6 +367,10 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   alg_name = solver.algorithm_name();
+  if (!gacbs_diagnostics_file.empty() && alg_name != "GACBS") {
+    std::cerr << "--gacbs-diagnostics requires algorithm gacbs" << std::endl;
+    return 1;
+  }
   std::cout << "algorithm: " << alg_name << std::endl;
 
   std::vector<std::vector<Location>> solutions;
@@ -304,13 +395,15 @@ int main(int argc, char* argv[]) {
     }
     success = false;
   }
+  int final_cost = -1;
+  int final_makespan = -1;
   if (success) {
     std::cout << "Planning successful! " << std::endl;
-    int cost = 0;
-    int makespan = 0;
+    final_cost = 0;
+    final_makespan = 0;
     for (const auto& s : solutions) {
-      cost += Utils::GetCost(s);
-      makespan = std::max<int>(makespan, Utils::GetCost(s));
+      final_cost += Utils::GetCost(s);
+      final_makespan = std::max<int>(final_makespan, Utils::GetCost(s));
     }
 
     std::ofstream out(outputFile);
@@ -326,8 +419,8 @@ int main(int argc, char* argv[]) {
       out << "max_task_assignments: " << max_task_assignments << std::endl;
     }
     out << "statistics:" << std::endl;
-    out << "  cost: " << cost << std::endl;
-    out << "  makespan: " << makespan << std::endl;
+    out << "  cost: " << final_cost << std::endl;
+    out << "  makespan: " << final_makespan << std::endl;
     out << "  runtime: " << timer.ElapsedSeconds() << std::endl;
     if (alg_name == "GACBS") {
       out << "  Part1: " << Statistics::GetInstance().initialize_time()
@@ -341,7 +434,7 @@ int main(int argc, char* argv[]) {
     out << "schedule:" << std::endl;
     for (size_t a = 0; a < solutions.size(); ++a) {
       out << "  " << agents[a].agent_name << ":" << std::endl;
-      for (int t = 0; t < makespan+1; t++) {
+      for (int t = 0; t < final_makespan+1; t++) {
         int id = std::min(static_cast<int>(solutions[a].size() - 1),
                           static_cast<int>(t));
         out << "    - x: " << solutions[a][id].x << std::endl
@@ -351,6 +444,12 @@ int main(int argc, char* argv[]) {
     }
   } else {
     std::cout << "Planning NOT successful!" << std::endl;
+  }
+  if (alg_name == "GACBS" && !gacbs_diagnostics_file.empty() &&
+      !WriteGacbsDiagnostics(gacbs_diagnostics_file, success,
+                             timer.ElapsedSeconds(), final_cost,
+                             final_makespan)) {
+    return 1;
   }
   // cudaDeviceReset();
   return 0;

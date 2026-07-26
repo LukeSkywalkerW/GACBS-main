@@ -12,7 +12,9 @@ namespace gpu_cbs {
 // Corresponding to the GACBS
 class GPUCBS : public BaseAlgorithm {
  public:
-  explicit GPUCBS(const Environment& environment): env_(environment) {};
+  explicit GPUCBS(const Environment& environment,
+                  bool collect_diagnostics = false)
+      : env_(environment), collect_diagnostics_(collect_diagnostics) {};
 
   bool Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution);
@@ -27,6 +29,7 @@ class GPUCBS : public BaseAlgorithm {
       std::vector<std::vector<Location>> *solution);
  private:
   const Environment &env_;
+  const bool collect_diagnostics_;
 
 };
 };

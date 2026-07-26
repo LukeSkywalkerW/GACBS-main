@@ -20,7 +20,8 @@ class Solver {
          float suboptimality = 1.5f,
          size_t max_task_assignments = 1000000000u,
          const cbsh2_adapter::RuntimeOptions& cbsh2_options =
-             cbsh2_adapter::RuntimeOptions())
+             cbsh2_adapter::RuntimeOptions(),
+         bool collect_gacbs_diagnostics = false)
       : env_(env), init_succ_(true) {
     std::string key = algorithm;
     std::transform(key.begin(), key.end(), key.begin(),
@@ -33,7 +34,8 @@ class Solver {
 
     if (key == "gacbs" || key == "gpu_cbs" || key == "gpu") {
       alg_name_ = "GACBS";
-      alg_ = std::make_shared<gpu_cbs::GPUCBS>(env);
+      alg_ = std::make_shared<gpu_cbs::GPUCBS>(env,
+                                               collect_gacbs_diagnostics);
     } else if (key == "cbs" || key == "lib_cbs") {
       alg_name_ = "CBS";
       alg_ = libm_baselines::CreateLibCBS(env, options);
