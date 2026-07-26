@@ -449,6 +449,15 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
 
   NEW1(TaskList, cpu_data, task_list, task_num);
   NEW_ENV(cpu_data, env, env_);
+  CorridorTopology cpu_corridor_topology(
+      env_.dimx(), env_.dimy(), env_.is_obstacle());
+  CHECK(cudaMalloc(&cpu_data.corridor_topology, sizeof(CorridorTopology)));
+  CHECK(cudaMemcpy(cpu_data.corridor_topology, &cpu_corridor_topology,
+                   sizeof(CorridorTopology), cudaMemcpyHostToDevice));
+  Statistics::GetInstance().SetGACBSCorridorTopologyStats(
+      cpu_corridor_topology.corridor_count(),
+      cpu_corridor_topology.interior_cell_count(),
+      cpu_corridor_topology.max_length());
   NEW1(AgentList, cpu_data, agent_list, agents);
 
   NEW1(AgentPathPool, cpu_data, agent_path_pool,
@@ -504,6 +513,7 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   cudaFree(cpu_data.task_list);
   cudaFree(cpu_data.agent_list);
   cudaFree(cpu_data.env);
+  cudaFree(cpu_data.corridor_topology);
   cudaFree(cpu_data.agent_path_pool);
   cudaFree(cpu_data.path_pool);
   cudaFree(cpu_data.tmp_path_list);

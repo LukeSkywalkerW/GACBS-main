@@ -16,6 +16,7 @@
 #include "alg/gpu_cbs/agent_constraint_range_pool.cuh"
 #include "alg/gpu_cbs/vertex_constraints_pool.cuh"
 #include "alg/gpu_cbs/edge_constraints_pool.cuh"
+#include "alg/gpu_cbs/corridor_topology.cuh"
 #include "alg/gpu_cbs/ll_expand_list.cuh"
 #include "curand_kernel.h"
 
@@ -35,6 +36,7 @@ struct GPUCBSData {
 
   TaskList *task_list;
   GPUEnv *env;
+  CorridorTopology *corridor_topology;
   AgentList *agent_list;
 
   AgentPathPool *agent_path_pool;

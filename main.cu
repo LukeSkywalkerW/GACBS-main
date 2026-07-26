@@ -175,6 +175,15 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << stats.vertex_constraint_pool_size() << std::endl;
   out << "    edge_constraints_materialized: "
       << stats.edge_constraint_pool_size() << std::endl;
+  const GACBSCorridorTopologyStats& corridor_topology =
+      stats.gacbs_corridor_topology_stats();
+  out << "  static_map:" << std::endl;
+  out << "    corridor_count: " << corridor_topology.corridor_count
+      << std::endl;
+  out << "    corridor_interior_cells: "
+      << corridor_topology.interior_cell_count << std::endl;
+  out << "    corridor_max_length: " << corridor_topology.max_length
+      << std::endl;
   const std::uint64_t audited_node_count =
       stats.high_level_state_audit_total_node_count();
   const double duplicate_ratio = audited_node_count == 0 ? 0.0 :

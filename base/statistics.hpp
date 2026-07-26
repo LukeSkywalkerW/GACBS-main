@@ -48,6 +48,12 @@ struct HighLevelConflictImpactSample {
       HighLevelConflictImpactClass::kNonCardinal;
 };
 
+struct GACBSCorridorTopologyStats {
+  std::uint64_t corridor_count = 0;
+  std::uint64_t interior_cell_count = 0;
+  std::uint64_t max_length = 0;
+};
+
 class Statistics {
  public:
   Statistics() { Reset(); }
@@ -102,6 +108,7 @@ class Statistics {
     high_level_state_audit_distinct_check_passed_ = false;
     high_level_conflict_impact_audit_ = HighLevelConflictImpactAudit{};
     high_level_conflict_impact_samples_.clear();
+    gacbs_corridor_topology_stats_ = GACBSCorridorTopologyStats{};
     gacbs_timed_out_ = false;
     gacbs_out_of_memory_ = false;
     gacbs_out_of_memory_source_ = "none";
@@ -222,6 +229,17 @@ class Statistics {
     gacbs_out_of_memory_ = true;
     gacbs_out_of_memory_source_ = source;
     gacbs_out_of_memory_stage_ = stage;
+  }
+  void SetGACBSCorridorTopologyStats(int corridor_count,
+                                     int interior_cell_count,
+                                     int max_length) {
+    gacbs_corridor_topology_stats_.corridor_count =
+        corridor_count < 0 ? 0 : static_cast<std::uint64_t>(corridor_count);
+    gacbs_corridor_topology_stats_.interior_cell_count =
+        interior_cell_count < 0 ? 0 :
+        static_cast<std::uint64_t>(interior_cell_count);
+    gacbs_corridor_topology_stats_.max_length =
+        max_length < 0 ? 0 : static_cast<std::uint64_t>(max_length);
   }
   void SetHighLevelConflictImpactAudit(
       const HighLevelConflictImpactAudit& audit) {
@@ -363,6 +381,9 @@ class Statistics {
   high_level_conflict_impact_samples() const {
     return high_level_conflict_impact_samples_;
   }
+  const GACBSCorridorTopologyStats& gacbs_corridor_topology_stats() const {
+    return gacbs_corridor_topology_stats_;
+  }
   bool gacbs_timed_out() const { return gacbs_timed_out_; }
   bool gacbs_out_of_memory() const { return gacbs_out_of_memory_; }
   const std::string& gacbs_out_of_memory_source() const {
@@ -421,6 +442,7 @@ class Statistics {
   HighLevelConflictImpactAudit high_level_conflict_impact_audit_;
   std::vector<HighLevelConflictImpactSample>
       high_level_conflict_impact_samples_;
+  GACBSCorridorTopologyStats gacbs_corridor_topology_stats_;
   bool gacbs_timed_out_;
   bool gacbs_out_of_memory_;
   std::string gacbs_out_of_memory_source_;

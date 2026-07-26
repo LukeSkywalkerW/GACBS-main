@@ -138,6 +138,12 @@ and then compares every candidate pair atom by atom, so a hash match alone is
 never reported as a duplicate. The audit does not prune or alter the returned
 solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
 
+Every GACBS run now builds a static corridor-topology index once from the map
+and keeps it resident on the GPU. The index is diagnostic-only at this stage:
+`static_map` reports the number of maximal degree-two corridors, their covered
+interior cells, and their maximum length. It does not yet alter conflict
+selection or constraints.
+
 `conflict_impact_audit` is a read-only, online diagnostic of every selected
 first conflict whose two child replans complete.  A conflict is **cardinal** if
 both child replans increase the parent sum of costs or are infeasible,
