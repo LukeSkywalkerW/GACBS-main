@@ -137,6 +137,17 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << stats.high_level_vertex_conflict_count() << std::endl;
   out << "    edge_conflicts: " << stats.high_level_edge_conflict_count()
       << std::endl;
+  out << "    corridor_conflicts: "
+      << stats.high_level_corridor_conflict_count() << std::endl;
+  out << "    corridor_reasoning_attempts: "
+      << stats.corridor_reasoning_attempt_count() << std::endl;
+  out << "    corridor_reasoning_geometric_candidates: "
+      << stats.corridor_reasoning_geometric_candidate_count() << std::endl;
+  out << "    corridor_reasoning_accepted: "
+      << stats.corridor_reasoning_accepted_count() << std::endl;
+  out << "    corridor_reasoning_enabled: "
+      << (stats.corridor_reasoning_enabled() ? "true" : "false")
+      << std::endl;
   out << "    children_materialized: "
       << stats.high_level_children_created_count() << std::endl;
   out << "    heap_cost_bound_clear_events: "
@@ -189,6 +200,28 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << corridor_topology.interior_cell_count << std::endl;
   out << "    corridor_max_length: " << corridor_topology.max_length
       << std::endl;
+  const auto& corridor_samples = stats.corridor_reasoning_samples();
+  out << "  corridor_reasoning_samples:" << std::endl;
+  out << "    accepted_count: " << corridor_samples.size() << std::endl;
+  out << "    records:" << std::endl;
+  for (const auto& sample : corridor_samples) {
+    out << "      - parent_node_id: " << sample.parent_node_id << std::endl;
+    out << "        corridor_id: " << sample.corridor_id << std::endl;
+    out << "        corridor_length: " << sample.corridor_length
+        << std::endl;
+    out << "        agents: [" << sample.agent[0] << ", "
+        << sample.agent[1] << "]" << std::endl;
+    out << "        entry_times: [" << sample.entry_time[0] << ", "
+        << sample.entry_time[1] << "]" << std::endl;
+    out << "        exit_times: [" << sample.exit_time[0] << ", "
+        << sample.exit_time[1] << "]" << std::endl;
+    out << "        earliest_arrivals: [" << sample.earliest_arrival[0]
+        << ", " << sample.earliest_arrival[1] << "]" << std::endl;
+    out << "        bypass_arrivals: [" << sample.bypass_arrival[0] << ", "
+        << sample.bypass_arrival[1] << "]" << std::endl;
+    out << "        safe_range_ends: [" << sample.range_end[0] << ", "
+        << sample.range_end[1] << "]" << std::endl;
+  }
   const std::uint64_t audited_node_count =
       stats.high_level_state_audit_total_node_count();
   const double duplicate_ratio = audited_node_count == 0 ? 0.0 :
@@ -271,6 +304,12 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << impact_audit.edge_semi_cardinal_conflicts << std::endl;
   out << "    edge_non_cardinal_conflicts: "
       << impact_audit.edge_non_cardinal_conflicts << std::endl;
+  out << "    corridor_cardinal_conflicts: "
+      << impact_audit.corridor_cardinal_conflicts << std::endl;
+  out << "    corridor_semi_cardinal_conflicts: "
+      << impact_audit.corridor_semi_cardinal_conflicts << std::endl;
+  out << "    corridor_non_cardinal_conflicts: "
+      << impact_audit.corridor_non_cardinal_conflicts << std::endl;
   out << "    parent_cost_mismatch_results: "
       << impact_audit.parent_cost_mismatch_results << std::endl;
   out << "    duplicate_child_results: "
@@ -289,7 +328,10 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
     out << "        parent_cost: " << sample.parent_cost << std::endl;
     out << "        conflict_time: " << sample.conflict_time << std::endl;
     out << "        conflict_type: "
-        << (sample.is_vertex_conflict ? "vertex" : "edge") << std::endl;
+        << (sample.is_corridor_conflict
+                ? "corridor"
+                : (sample.is_vertex_conflict ? "vertex" : "edge"))
+        << std::endl;
     out << "        child0_has_path: "
         << (sample.child_has_path[0] ? "true" : "false") << std::endl;
     out << "        child0_cost: " << sample.child_cost[0] << std::endl;
@@ -341,8 +383,8 @@ int main(int argc, char* argv[]) {
       "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
       "GACBS soft time limit in seconds; checked between GPU batches")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
-      "algorithm: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
-      "cbsh2, cbsh2_sipp, cbsh2_basic")(
+      "algorithm: gacbs, gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, "
+      "simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic")(
       "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
       "suboptimality bound for ECBS/ECBS-TA")(
       "max-task-assignments", po::value<size_t>(&max_task_assignments)
@@ -532,21 +574,27 @@ int main(int argc, char* argv[]) {
                 gacbs_time_limit);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
-              << ". Supported algorithms: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, "
-                 "sipp, simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic"
+              << ". Supported algorithms: gacbs, gacbs_corridor, cbs, ecbs, "
+                 "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, "
+                 "cbsh2_basic"
               << std::endl;
     return 1;
   }
   alg_name = solver.algorithm_name();
-  if (!gacbs_diagnostics_file.empty() && alg_name != "GACBS") {
-    std::cerr << "--gacbs-diagnostics requires algorithm gacbs" << std::endl;
+  const bool is_gacbs =
+      alg_name == "GACBS" || alg_name == "GACBS-Corridor";
+  if (!gacbs_diagnostics_file.empty() && !is_gacbs) {
+    std::cerr << "--gacbs-diagnostics requires algorithm gacbs or "
+                 "gacbs_corridor"
+              << std::endl;
     return 1;
   }
   const bool gacbs_seed_was_explicit =
       vm.count("gacbs-seed") != 0u && !vm["gacbs-seed"].defaulted();
-  if (alg_name != "GACBS" &&
+  if (!is_gacbs &&
       (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
-    std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm gacbs"
+    std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm "
+                 "gacbs or gacbs_corridor"
               << std::endl;
     return 1;
   }
@@ -624,7 +672,7 @@ int main(int argc, char* argv[]) {
   } else {
     std::cout << "Planning NOT successful!" << std::endl;
   }
-  if (alg_name == "GACBS" && !gacbs_diagnostics_file.empty() &&
+  if (is_gacbs && !gacbs_diagnostics_file.empty() &&
       !WriteGacbsDiagnostics(gacbs_diagnostics_file, success,
                              timer.ElapsedSeconds(), final_cost,
                              final_makespan, gacbs_seed, gacbs_time_limit)) {

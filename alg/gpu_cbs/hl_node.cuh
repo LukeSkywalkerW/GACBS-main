@@ -8,7 +8,9 @@ struct HLNode {
                     const Range &agent_path_range,
                     const int &replan_agent_id, int parent_node_id,
                     int parent_cost, int split_child_index,
-                    bool split_is_vertex_conflict, int split_conflict_time)
+                    bool split_is_vertex_conflict,
+                    bool split_is_corridor_conflict,
+                    int split_conflict_time)
       : cost(cost),
         agent_constraint_range(agent_constraint_range),
         agent_path_range(agent_path_range),
@@ -17,6 +19,7 @@ struct HLNode {
         parent_cost(parent_cost),
         split_child_index(split_child_index),
         split_is_vertex_conflict(split_is_vertex_conflict),
+        split_is_corridor_conflict(split_is_corridor_conflict),
         split_conflict_time(split_conflict_time) {}
   int cost;  
   int max_time;
@@ -29,6 +32,7 @@ struct HLNode {
   int parent_cost;
   int split_child_index;
   bool split_is_vertex_conflict;
+  bool split_is_corridor_conflict;
   int split_conflict_time;
 };
 };

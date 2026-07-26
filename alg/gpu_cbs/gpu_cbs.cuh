@@ -15,11 +15,13 @@ class GPUCBS : public BaseAlgorithm {
   explicit GPUCBS(const Environment& environment,
                   bool collect_diagnostics = false,
                   unsigned long long random_seed = 1ULL,
-                  double time_limit_seconds = -1.0)
+                  double time_limit_seconds = -1.0,
+                  bool enable_corridor_reasoning = false)
       : env_(environment),
         collect_diagnostics_(collect_diagnostics),
         random_seed_(random_seed),
-        time_limit_seconds_(time_limit_seconds) {};
+        time_limit_seconds_(time_limit_seconds),
+        enable_corridor_reasoning_(enable_corridor_reasoning) {};
 
   bool Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution);
@@ -37,6 +39,7 @@ class GPUCBS : public BaseAlgorithm {
   const bool collect_diagnostics_;
   const unsigned long long random_seed_;
   const double time_limit_seconds_;
+  const bool enable_corridor_reasoning_;
 
 };
 };

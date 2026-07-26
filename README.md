@@ -92,6 +92,7 @@ On Windows, the helper script configures, builds, and runs a sample:
 
 The executable supports these algorithms:
 - `gacbs`: GPU-accelerated CBS from this project.
+- `gacbs_corridor`: GACBS with GPU-native standard corridor reasoning.
 - `cbs`: libMultiRobotPlanning Conflict-Based Search baseline.
 - `ecbs`: libMultiRobotPlanning Enhanced CBS baseline.
 - `cbs_ta`: libMultiRobotPlanning CBS with optimal task assignment.
@@ -139,25 +140,48 @@ never reported as a duplicate. The audit does not prune or alter the returned
 solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
 
 Every GACBS run now builds a static corridor-topology index once from the map
-and keeps it resident on the GPU. The index is diagnostic-only at this stage:
-`static_map` reports the number of maximal degree-two corridors, their covered
-interior cells, and their maximum length. It does not yet alter conflict
-selection or constraints.
+and keeps it resident on the GPU. `static_map` reports the number of maximal
+degree-two corridors, their covered interior cells, and their maximum length.
+The index remains diagnostic-only for the original `gacbs` baseline and is
+consumed by `gacbs_corridor`.
 
 GACBS also has a GPU-resident corridor range-constraint pool. A macro
 constraint stores a corridor ID, one entrance cell, and an inclusive forbidden
 time interval. The low-level GPU search checks these ranges at the start,
 during expansion, and before accepting a goal that would wait forever.
 `resource_usage.corridor_constraint_self_test_passed` validates the primitive
-when diagnostics are enabled. No corridor constraints are generated until the
-corridor conflict detector is enabled in the next implementation stage.
+when diagnostics are enabled. The original `gacbs` entry does not generate
+these constraints and remains the experimental baseline.
+
+`gacbs_corridor` conservatively upgrades a selected standard conflict only
+when both paths completely traverse the same maximal degree-two corridor in
+opposite directions. Two GPU blocks compute each agent's earliest arrival at
+the opposite endpoint, then repeat the reachability calculation with one
+corridor edge blocked. The resulting arrival and bypass times define the two
+standard disjunctive range constraints. If traversal or timing checks fail,
+the solver uses the original vertex/edge split. Accepted intervals are written
+to `corridor_reasoning_samples` in the diagnostics YAML. A bypass arrival of
+`-1` means that no bypass reached the endpoint within the comparison horizon;
+the range bound is then determined by the other agent's arrival plus the
+corridor length.
+
+```powershell
+.\build\Release\main.exe `
+  --input .\dataset_sample\corridor\corridor-swap-2.yaml `
+  --output .\corridor-solution.yaml `
+  --algorithm gacbs_corridor `
+  --gacbs-seed 1 `
+  --gacbs-time-limit 60 `
+  --gacbs-diagnostics .\corridor-diagnostics.yaml
+```
 
 `conflict_impact_audit` is a read-only, online diagnostic of every selected
 first conflict whose two child replans complete.  A conflict is **cardinal** if
 both child replans increase the parent sum of costs or are infeasible,
 **semi-cardinal** if exactly one does, and **non-cardinal** otherwise. It
-records the classifications separately for vertex and edge conflicts, along
-with incomplete pairs caused by early termination. It reuses the child
+records the classifications separately for vertex, edge, and corridor
+conflicts, along with incomplete pairs caused by early termination. It reuses
+the child
 replanning already required by CBS; it does not add low-level searches or alter
 high-level ordering. As with `state_audit`, collect it with
 `--gacbs-diagnostics` and use normal runs for timing benchmarks.

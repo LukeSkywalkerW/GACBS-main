@@ -38,6 +38,7 @@ struct HLSplitChildReplanResult {
   int replan_agent_id;
   int split_conflict_time;
   bool split_is_vertex_conflict;
+  bool split_is_corridor_conflict;
   bool has_path;
 };
 
@@ -79,6 +80,388 @@ __global__ void TestCorridorConstraintPrimitive(GPUCBSData *data,
       pool->FindLargeID(0, 1, 9, 1, 2, 9, 9) == 1;
   *passed = restriction_checks && stop_checks && insertion_checks;
   pool->SetSize(0);
+}
+
+struct CorridorTraversal {
+  int entry_x;
+  int entry_y;
+  int exit_x;
+  int exit_y;
+  int entry_time;
+  int exit_time;
+};
+
+struct CorridorConflictCandidate {
+  int valid;
+  int geometric_candidate;
+  int corridor_id;
+  int agent[2];
+  CorridorTraversal traversal[2];
+  int corridor_length;
+  int blocked_x1;
+  int blocked_y1;
+  int blocked_x2;
+  int blocked_y2;
+  int earliest_arrival[2];
+  int bypass_arrival[2];
+  int range_end[2];
+};
+
+__device__ bool SameLocation(int x1, int y1, int x2, int y2) {
+  return x1 == x2 && y1 == y2;
+}
+
+__device__ void GetPathLocation(PathPool *path_pool, const Range &path_range,
+                                int time, int *x, int *y) {
+  const int id = min(path_range.l + time, path_range.r);
+  *x = path_pool->GetX(id);
+  *y = path_pool->GetY(id);
+}
+
+__device__ bool ReadCorridorTraversal(
+    GPUCBSData *data, const HLNode &node, int agent_id, int corridor_id,
+    int conflict_time, int endpoint_ax, int endpoint_ay, int endpoint_bx,
+    int endpoint_by, int corridor_length, CorridorTraversal *traversal) {
+  const Range path_range = data->agent_path_pool->GetData(
+      node.agent_path_range.l + agent_id);
+  const int path_length = path_range.Length();
+  if (path_length <= 1 || conflict_time < 0 ||
+      conflict_time >= path_length) {
+    return false;
+  }
+
+  int anchor_time = -1;
+  for (int offset = 0; offset <= 1; ++offset) {
+    const int time = conflict_time + offset;
+    if (time >= path_length) continue;
+    int x;
+    int y;
+    GetPathLocation(data->path_pool, path_range, time, &x, &y);
+    if (data->corridor_topology->CorridorId(x, y) == corridor_id) {
+      anchor_time = time;
+      break;
+    }
+  }
+  if (anchor_time < 0) return false;
+
+  int entry_time = -1;
+  int entry_x = -1;
+  int entry_y = -1;
+  for (int time = anchor_time; time >= 0; --time) {
+    int x;
+    int y;
+    GetPathLocation(data->path_pool, path_range, time, &x, &y);
+    if (SameLocation(x, y, endpoint_ax, endpoint_ay) ||
+        SameLocation(x, y, endpoint_bx, endpoint_by)) {
+      entry_time = time;
+      entry_x = x;
+      entry_y = y;
+      break;
+    }
+    if (data->corridor_topology->CorridorId(x, y) != corridor_id) {
+      return false;
+    }
+  }
+  if (entry_time < 0) return false;
+
+  int exit_time = -1;
+  int exit_x = -1;
+  int exit_y = -1;
+  for (int time = anchor_time; time < path_length; ++time) {
+    int x;
+    int y;
+    GetPathLocation(data->path_pool, path_range, time, &x, &y);
+    if (SameLocation(x, y, endpoint_ax, endpoint_ay) ||
+        SameLocation(x, y, endpoint_bx, endpoint_by)) {
+      exit_time = time;
+      exit_x = x;
+      exit_y = y;
+      break;
+    }
+    if (data->corridor_topology->CorridorId(x, y) != corridor_id) {
+      return false;
+    }
+  }
+  if (exit_time < 0 ||
+      SameLocation(entry_x, entry_y, exit_x, exit_y)) {
+    return false;
+  }
+
+  int move_count = 0;
+  for (int time = entry_time; time < exit_time; ++time) {
+    int x1;
+    int y1;
+    int x2;
+    int y2;
+    GetPathLocation(data->path_pool, path_range, time, &x1, &y1);
+    GetPathLocation(data->path_pool, path_range, time + 1, &x2, &y2);
+    if (SameLocation(x1, y1, x2, y2)) continue;
+    if (abs(x1 - x2) + abs(y1 - y2) != 1) return false;
+    ++move_count;
+  }
+  if (move_count != corridor_length) return false;
+
+  traversal->entry_x = entry_x;
+  traversal->entry_y = entry_y;
+  traversal->exit_x = exit_x;
+  traversal->exit_y = exit_y;
+  traversal->entry_time = entry_time;
+  traversal->exit_time = exit_time;
+  return true;
+}
+
+__global__ void DetectCorridorConflict(GPUCBSData *data,
+                                       int current_node_id,
+                                       CorridorConflictCandidate *candidate) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  candidate->valid = 0;
+  candidate->geometric_candidate = 0;
+  candidate->corridor_id = -1;
+  if (data->conflict_state != ConflictState::kVertexConflict &&
+      data->conflict_state != ConflictState::kEdgeConflict) {
+    return;
+  }
+
+  int corridor_id =
+      data->corridor_topology->CorridorId(data->conflict[3],
+                                          data->conflict[4]);
+  if (corridor_id < 0 &&
+      data->conflict_state == ConflictState::kEdgeConflict) {
+    corridor_id =
+        data->corridor_topology->CorridorId(data->conflict[5],
+                                            data->conflict[6]);
+  }
+  if (corridor_id < 0) return;
+
+  const int endpoint_a =
+      data->corridor_topology->EndpointA(corridor_id);
+  const int endpoint_b =
+      data->corridor_topology->EndpointB(corridor_id);
+  const int corridor_length =
+      data->corridor_topology->Length(corridor_id);
+  if (endpoint_a < 0 || endpoint_b < 0 || corridor_length < 2) return;
+
+  const int endpoint_ax = data->corridor_topology->CellX(endpoint_a);
+  const int endpoint_ay = data->corridor_topology->CellY(endpoint_a);
+  const int endpoint_bx = data->corridor_topology->CellX(endpoint_b);
+  const int endpoint_by = data->corridor_topology->CellY(endpoint_b);
+  const HLNode &node =
+      data->hl_node_pool->GetData(current_node_id);
+  candidate->agent[0] = data->conflict[0];
+  candidate->agent[1] = data->conflict[1];
+  if (!ReadCorridorTraversal(
+          data, node, candidate->agent[0], corridor_id, data->conflict[2],
+          endpoint_ax, endpoint_ay, endpoint_bx, endpoint_by,
+          corridor_length, &candidate->traversal[0]) ||
+      !ReadCorridorTraversal(
+          data, node, candidate->agent[1], corridor_id, data->conflict[2],
+          endpoint_ax, endpoint_ay, endpoint_bx, endpoint_by,
+          corridor_length, &candidate->traversal[1])) {
+    return;
+  }
+
+  if (!SameLocation(candidate->traversal[0].entry_x,
+                    candidate->traversal[0].entry_y,
+                    candidate->traversal[1].exit_x,
+                    candidate->traversal[1].exit_y) ||
+      !SameLocation(candidate->traversal[1].entry_x,
+                    candidate->traversal[1].entry_y,
+                    candidate->traversal[0].exit_x,
+                    candidate->traversal[0].exit_y)) {
+    return;
+  }
+
+  const Range first_path_range = data->agent_path_pool->GetData(
+      node.agent_path_range.l + candidate->agent[0]);
+  int blocked_time = candidate->traversal[0].entry_time;
+  int blocked_x1;
+  int blocked_y1;
+  int blocked_x2;
+  int blocked_y2;
+  GetPathLocation(data->path_pool, first_path_range, blocked_time,
+                  &blocked_x1, &blocked_y1);
+  do {
+    ++blocked_time;
+    if (blocked_time > candidate->traversal[0].exit_time) return;
+    GetPathLocation(data->path_pool, first_path_range, blocked_time,
+                    &blocked_x2, &blocked_y2);
+  } while (SameLocation(blocked_x1, blocked_y1, blocked_x2, blocked_y2));
+
+  candidate->corridor_id = corridor_id;
+  candidate->corridor_length = corridor_length;
+  candidate->blocked_x1 = blocked_x1;
+  candidate->blocked_y1 = blocked_y1;
+  candidate->blocked_x2 = blocked_x2;
+  candidate->blocked_y2 = blocked_y2;
+  candidate->earliest_arrival[0] = INT_MAX;
+  candidate->earliest_arrival[1] = INT_MAX;
+  candidate->bypass_arrival[0] = INT_MAX;
+  candidate->bypass_arrival[1] = INT_MAX;
+  candidate->range_end[0] = -1;
+  candidate->range_end[1] = -1;
+  candidate->geometric_candidate = 1;
+  candidate->valid = 1;
+}
+
+__global__ void ProbeCorridorTravelTimes(
+    GPUCBSData *data, int current_node_id,
+    const CorridorConflictCandidate *candidate, bool block_corridor_edge,
+    int dimx, int dimy, int cell_count, int *reachability,
+    const int *unblocked_arrival, int *result) {
+  const int probe_id = blockIdx.x;
+  if (probe_id >= 2) return;
+  const int tid = threadIdx.x;
+  int *current =
+      reachability + probe_id * 2 * cell_count;
+  int *next = current + cell_count;
+  for (int cell = tid; cell < cell_count; cell += blockDim.x) {
+    current[cell] = 0;
+    next[cell] = 0;
+  }
+  if (tid == 0) result[probe_id] = -1;
+  __syncthreads();
+
+  if (candidate->valid == 0) {
+    if (tid == 0) result[probe_id] = INT_MAX;
+    return;
+  }
+
+  const int agent_id = candidate->agent[probe_id];
+  const HLNode &node = data->hl_node_pool->GetData(current_node_id);
+  const ConstraintRange ranges =
+      data->agent_constraint_range_pool->GetData(
+          node.agent_constraint_range.l + agent_id);
+  const int start_x = data->agent_list->start_x(agent_id);
+  const int start_y = data->agent_list->start_y(agent_id);
+  const int target_x = candidate->traversal[probe_id].exit_x;
+  const int target_y = candidate->traversal[probe_id].exit_y;
+  int horizon = candidate->traversal[probe_id].exit_time;
+  if (block_corridor_edge) {
+    const int other_arrival = unblocked_arrival[1 - probe_id];
+    horizon = other_arrival == INT_MAX
+                  ? -1
+                  : other_arrival + candidate->corridor_length;
+  }
+  if (horizon < 0) {
+    if (tid == 0) result[probe_id] = INT_MAX;
+    return;
+  }
+
+  if (tid == 0) {
+    const bool start_restricted =
+        data->vertex_constraints_pool->IsVcRestricted(
+            ranges.vc.l, ranges.vc.r, 0, start_x, start_y) ||
+        data->corridor_constraints_pool->IsRestricted(
+            ranges.cc.l, ranges.cc.r, 0, start_x, start_y);
+    if (start_restricted) {
+      result[probe_id] = INT_MAX;
+    } else {
+      current[start_x * dimy + start_y] = 1;
+      if (SameLocation(start_x, start_y, target_x, target_y)) {
+        result[probe_id] = 0;
+      }
+    }
+  }
+  __syncthreads();
+  if (result[probe_id] != -1) return;
+
+  const int direction_x[5] = {1, 0, 0, -1, 0};
+  const int direction_y[5] = {0, 1, -1, 0, 0};
+  for (int time = 0; time < horizon; ++time) {
+    for (int cell = tid; cell < cell_count; cell += blockDim.x) {
+      next[cell] = 0;
+    }
+    __syncthreads();
+
+    for (int cell = tid; cell < cell_count; cell += blockDim.x) {
+      if (current[cell] == 0) continue;
+      const int x = cell / dimy;
+      const int y = cell % dimy;
+      for (int direction = 0; direction < 5; ++direction) {
+        const int next_x = x + direction_x[direction];
+        const int next_y = y + direction_y[direction];
+        if (next_x < 0 || next_x >= dimx ||
+            next_y < 0 || next_y >= dimy ||
+            !data->env->LocationVaild(next_x, next_y)) {
+          continue;
+        }
+        if (data->vertex_constraints_pool->IsVcRestricted(
+                ranges.vc.l, ranges.vc.r, time + 1, next_x, next_y) ||
+            data->edge_constraints_pool->IsEcRestricted(
+                ranges.ec.l, ranges.ec.r, time, x, y, next_x, next_y) ||
+            data->corridor_constraints_pool->IsRestricted(
+                ranges.cc.l, ranges.cc.r, time + 1, next_x, next_y)) {
+          continue;
+        }
+        if (block_corridor_edge &&
+            ((SameLocation(x, y, candidate->blocked_x1,
+                           candidate->blocked_y1) &&
+              SameLocation(next_x, next_y, candidate->blocked_x2,
+                           candidate->blocked_y2)) ||
+             (SameLocation(x, y, candidate->blocked_x2,
+                           candidate->blocked_y2) &&
+              SameLocation(next_x, next_y, candidate->blocked_x1,
+                           candidate->blocked_y1)))) {
+          continue;
+        }
+        atomicExch(next + next_x * dimy + next_y, 1);
+      }
+    }
+    __syncthreads();
+    if (tid == 0 && next[target_x * dimy + target_y] != 0) {
+      result[probe_id] = time + 1;
+    }
+    __syncthreads();
+    int *swap = current;
+    current = next;
+    next = swap;
+    if (result[probe_id] != -1) break;
+  }
+  if (tid == 0 && result[probe_id] == -1) {
+    result[probe_id] = INT_MAX;
+  }
+}
+
+__global__ void FinalizeCorridorConflict(
+    GPUCBSData *data, CorridorConflictCandidate *candidate,
+    const int *earliest_arrival, const int *bypass_arrival) {
+  if (blockIdx.x != 0 || threadIdx.x != 0 || candidate->valid == 0) return;
+  const int first = earliest_arrival[0];
+  const int second = earliest_arrival[1];
+  if (first == INT_MAX || second == INT_MAX ||
+      abs(first - second) > candidate->corridor_length) {
+    candidate->valid = 0;
+    return;
+  }
+  const int first_bypass = bypass_arrival[0];
+  const int second_bypass = bypass_arrival[1];
+  if (first_bypass <= first || second_bypass <= second) {
+    candidate->valid = 0;
+    return;
+  }
+
+  const int first_pair_bound = second + candidate->corridor_length;
+  const int second_pair_bound = first + candidate->corridor_length;
+  const int first_range_end =
+      first_bypass == INT_MAX ? first_pair_bound
+                              : min(first_bypass - 1, first_pair_bound);
+  const int second_range_end =
+      second_bypass == INT_MAX ? second_pair_bound
+                               : min(second_bypass - 1, second_pair_bound);
+  if (first_range_end < 0 || second_range_end < 0 ||
+      candidate->traversal[0].exit_time > first_range_end ||
+      candidate->traversal[1].exit_time > second_range_end) {
+    candidate->valid = 0;
+    return;
+  }
+
+  candidate->earliest_arrival[0] = first;
+  candidate->earliest_arrival[1] = second;
+  candidate->bypass_arrival[0] = first_bypass;
+  candidate->bypass_arrival[1] = second_bypass;
+  candidate->range_end[0] = first_range_end;
+  candidate->range_end[1] = second_range_end;
+  data->conflict_state = ConflictState::kCorridorConflict;
 }
 
 namespace {
@@ -326,6 +709,7 @@ void AuditExactHLConstraintStates(GPUCBSData *data, int node_count) {
 struct HLSplitImpactPair {
   int parent_cost;
   bool is_vertex_conflict;
+  bool is_corridor_conflict;
   int conflict_time;
   bool child_seen[2] = {false, false};
   bool child_has_path[2] = {false, false};
@@ -336,10 +720,12 @@ struct HLSplitImpactPair {
 class HLSplitImpactCollector {
  public:
   void RegisterSplit(int parent_node_id, int parent_cost,
-                     bool is_vertex_conflict, int conflict_time) {
+                     bool is_vertex_conflict, bool is_corridor_conflict,
+                     int conflict_time) {
     const auto inserted = splits_.emplace(
-        parent_node_id, HLSplitImpactPair{parent_cost, is_vertex_conflict,
-                                          conflict_time});
+        parent_node_id,
+        HLSplitImpactPair{parent_cost, is_vertex_conflict,
+                          is_corridor_conflict, conflict_time});
     if (!inserted.second) {
       // A high-level node is split at most once. Keep the original record if
       // an unexpected duplicate is encountered, without perturbing search.
@@ -366,6 +752,7 @@ class HLSplitImpactCollector {
     }
     if (result.parent_cost != pair.parent_cost ||
         result.split_is_vertex_conflict != pair.is_vertex_conflict ||
+        result.split_is_corridor_conflict != pair.is_corridor_conflict ||
         result.split_conflict_time != pair.conflict_time) {
       ++audit_.parent_cost_mismatch_results;
     }
@@ -399,7 +786,9 @@ class HLSplitImpactCollector {
       if (first_increases_or_fails && second_increases_or_fails) {
         impact_class = HighLevelConflictImpactClass::kCardinal;
         ++audit_.cardinal_conflicts;
-        if (pair.is_vertex_conflict) {
+        if (pair.is_corridor_conflict) {
+          ++audit_.corridor_cardinal_conflicts;
+        } else if (pair.is_vertex_conflict) {
           ++audit_.vertex_cardinal_conflicts;
         } else {
           ++audit_.edge_cardinal_conflicts;
@@ -407,7 +796,9 @@ class HLSplitImpactCollector {
       } else if (first_increases_or_fails || second_increases_or_fails) {
         impact_class = HighLevelConflictImpactClass::kSemiCardinal;
         ++audit_.semi_cardinal_conflicts;
-        if (pair.is_vertex_conflict) {
+        if (pair.is_corridor_conflict) {
+          ++audit_.corridor_semi_cardinal_conflicts;
+        } else if (pair.is_vertex_conflict) {
           ++audit_.vertex_semi_cardinal_conflicts;
         } else {
           ++audit_.edge_semi_cardinal_conflicts;
@@ -415,7 +806,9 @@ class HLSplitImpactCollector {
       } else {
         impact_class = HighLevelConflictImpactClass::kNonCardinal;
         ++audit_.non_cardinal_conflicts;
-        if (pair.is_vertex_conflict) {
+        if (pair.is_corridor_conflict) {
+          ++audit_.corridor_non_cardinal_conflicts;
+        } else if (pair.is_vertex_conflict) {
           ++audit_.vertex_non_cardinal_conflicts;
         } else {
           ++audit_.edge_non_cardinal_conflicts;
@@ -423,7 +816,7 @@ class HLSplitImpactCollector {
       }
       samples_.push_back(HighLevelConflictImpactSample{
           result.parent_node_id, pair.parent_cost, pair.conflict_time,
-          pair.is_vertex_conflict,
+          pair.is_vertex_conflict, pair.is_corridor_conflict,
           {pair.child_has_path[0], pair.child_has_path[1]},
           {pair.child_cost[0], pair.child_cost[1]}, impact_class});
     }
@@ -452,6 +845,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution) {
   Statistics::GetInstance().Reset();
   Statistics::GetInstance().SetInitialLowLevelTaskCount(agents.size());
+  Statistics::GetInstance().SetGACBSCorridorReasoningEnabled(
+      enable_corridor_reasoning_);
 
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
@@ -1214,6 +1609,7 @@ __global__ void InitFirstNode(GPUCBSData *data) {
     first_node->parent_cost = first_node->cost;
     first_node->split_child_index = -1;
     first_node->split_is_vertex_conflict = false;
+    first_node->split_is_corridor_conflict = false;
     first_node->split_conflict_time = -1;
     hl_heap->Clear();
     hl_heap->Push(hl_node_pool, 0);
@@ -1310,7 +1706,9 @@ __global__ void ClearHeap(GPUCBSData *data) {
 
 __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
                                int *first_child_node_id,
-                               bool *is_error) {
+                               bool *is_error,
+                               const CorridorConflictCandidate
+                                   *corridor_candidate) {
   __shared__ int new_base_id, new_constraint_range_base_id, new_path_base_id;
   __shared__ int larger_id;
   __shared__ int split_tid;
@@ -1325,6 +1723,10 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
   auto &current_node = hl_node_pool->GetData(parent_node_id);
   int agent_size = data->agent_list->GetSize();
   int k = blockIdx.x;
+  const int split_agent_id =
+      data->conflict_state == ConflictState::kCorridorConflict
+          ? corridor_candidate->agent[k]
+          : data->conflict[k];
   __syncthreads();
 
   // copy node
@@ -1341,12 +1743,13 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
           Range(new_path_base_id, new_path_base_id + agent_size - 1);
     int cost = current_node.cost -
                  agent_path_pool
-                     ->GetData(original_agent_path_range.l + data->conflict[k])
+                     ->GetData(original_agent_path_range.l + split_agent_id)
                      .Length() + 1;
     int hl_node_id = hl_node_pool->PushBack(
           HLNode(cost, new_constraint_range, new_agent_path_range,
-                 data->conflict[k], parent_node_id, current_node.cost, k,
+                 split_agent_id, parent_node_id, current_node.cost, k,
                  data->conflict_state == ConflictState::kVertexConflict,
+                 data->conflict_state == ConflictState::kCorridorConflict,
                  data->conflict[2]));
       // printf("Build %d frome %d\n", hl_node_id, original_node_id);
     if (k == 0)
@@ -1417,7 +1820,8 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
           Range(new_base_id, new_base_id + (original_vc_range_size + 1) - 1);
     }
 
-  } else {  // edge_conflict
+  } else if (data->conflict_state ==
+             ConflictState::kEdgeConflict) {
     int agent_id = data->conflict[k];
     int t = data->conflict[2];
     int x1 = data->conflict[3 + k * 2];
@@ -1480,6 +1884,61 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
           ->ec =
           Range(new_base_id, new_base_id + (original_ec_range_size + 1) - 1);
     }
+  } else {  // corridor conflict
+    const int agent_id = corridor_candidate->agent[k];
+    const int corridor_id = corridor_candidate->corridor_id;
+    const int entry_x = corridor_candidate->traversal[k].exit_x;
+    const int entry_y = corridor_candidate->traversal[k].exit_y;
+    const int time_begin = 0;
+    const int time_end = corridor_candidate->range_end[k];
+    auto *cc_pool = data->corridor_constraints_pool;
+    auto &original_cc_range =
+        agent_constraint_range_pool
+            ->GetData(original_agent_constraint_range.l + agent_id)
+            .cc;
+    const int original_cc_range_size = original_cc_range.Length();
+
+    if (tid == 0) {
+      new_base_id = cc_pool->AddSize(original_cc_range_size + 1);
+      larger_id = cc_pool->FindLargeID(
+          original_cc_range.l, original_cc_range.r, corridor_id, entry_x,
+          entry_y, time_begin, time_end);
+      if (cc_pool->size() > cc_pool->capacity()) {
+        printf("corridor constraint pool is out of memory\n");
+        (*is_error) = true;
+      }
+      if (larger_id == -2) {
+        printf(
+            "Error in merging corridor constraint, agent=%d corridor=%d "
+            "entry=(%d,%d) interval=[%d,%d]\n",
+            agent_id, corridor_id, entry_x, entry_y, time_begin, time_end);
+        (*is_error) = true;
+      } else if (larger_id == -1) {
+        split_tid = 0;
+      } else {
+        split_tid = larger_id - original_cc_range.l;
+      }
+    }
+
+    __syncthreads();
+    if (*is_error) return;
+    for (int i = tid; i < original_cc_range_size + 1; i += thread_num) {
+      if (i < split_tid) {
+        cc_pool->Copy(original_cc_range.l + i, new_base_id + i);
+      } else if (i == split_tid) {
+        cc_pool->SetData(new_base_id + i, corridor_id, entry_x, entry_y,
+                         time_begin, time_end);
+      } else {
+        cc_pool->Copy(original_cc_range.l + i - 1, new_base_id + i);
+      }
+    }
+    if (tid == 0) {
+      agent_constraint_range_pool
+          ->GetDataPtr(new_constraint_range_base_id + agent_id)
+          ->cc =
+          Range(new_base_id,
+                new_base_id + (original_cc_range_size + 1) - 1);
+    }
   }
   __syncthreads();
 }
@@ -1541,6 +2000,8 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
       audit_result->split_conflict_time = hl_node.split_conflict_time;
       audit_result->split_is_vertex_conflict =
           hl_node.split_is_vertex_conflict;
+      audit_result->split_is_corridor_conflict =
+          hl_node.split_is_corridor_conflict;
       audit_result->has_path = false;
     }
     task->state = TaskState::kIdle;
@@ -1570,6 +2031,8 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
     audit_result->split_conflict_time = hl_node.split_conflict_time;
     audit_result->split_is_vertex_conflict =
         hl_node.split_is_vertex_conflict;
+    audit_result->split_is_corridor_conflict =
+        hl_node.split_is_corridor_conflict;
     audit_result->has_path = true;
   }
   task->state = TaskState::kIdle;
@@ -1919,6 +2382,21 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   NEW_BASE_TYPE(int, cpu_finish_task_id, gpu_finish_task_id);
   NEW_BASE_TYPE(int, cpu_low_level_node_num, gpu_low_level_node_num);
   HLSplitChildReplanResult *gpu_split_child_result = nullptr;
+  CorridorConflictCandidate cpu_corridor_candidate{};
+  CorridorConflictCandidate *gpu_corridor_candidate = nullptr;
+  int *gpu_corridor_probe_reachability = nullptr;
+  int *gpu_corridor_earliest_arrival = nullptr;
+  int *gpu_corridor_bypass_arrival = nullptr;
+  const int corridor_probe_cell_count = env_.dimx() * env_.dimy();
+  if (enable_corridor_reasoning_) {
+    CHECK(cudaMalloc(&gpu_corridor_candidate,
+                     sizeof(CorridorConflictCandidate)));
+    CHECK(cudaMalloc(
+        &gpu_corridor_probe_reachability,
+        static_cast<size_t>(4) * corridor_probe_cell_count * sizeof(int)));
+    CHECK(cudaMalloc(&gpu_corridor_earliest_arrival, 2 * sizeof(int)));
+    CHECK(cudaMalloc(&gpu_corridor_bypass_arrival, 2 * sizeof(int)));
+  }
   HLSplitImpactCollector split_impact_collector;
   if (collect_diagnostics_) {
     CHECK(cudaMalloc(&gpu_split_child_result,
@@ -2013,22 +2491,79 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                                   "first_conflict")) {
           break;
         }
+        bool corridor_conflict_accepted = false;
+        if (enable_corridor_reasoning_) {
+          DetectCorridorConflict<<<1, 1>>>(
+              data, cpu_current_hl_node_id, gpu_corridor_candidate);
+          ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
+              data, cpu_current_hl_node_id, gpu_corridor_candidate, false,
+              env_.dimx(), env_.dimy(), corridor_probe_cell_count,
+              gpu_corridor_probe_reachability, nullptr,
+              gpu_corridor_earliest_arrival);
+          ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
+              data, cpu_current_hl_node_id, gpu_corridor_candidate, true,
+              env_.dimx(), env_.dimy(), corridor_probe_cell_count,
+              gpu_corridor_probe_reachability,
+              gpu_corridor_earliest_arrival, gpu_corridor_bypass_arrival);
+          FinalizeCorridorConflict<<<1, 1>>>(
+              data, gpu_corridor_candidate, gpu_corridor_earliest_arrival,
+              gpu_corridor_bypass_arrival);
+          CHECK(cudaMemcpy(&cpu_corridor_candidate, gpu_corridor_candidate,
+                           sizeof(CorridorConflictCandidate),
+                           cudaMemcpyDeviceToHost));
+          corridor_conflict_accepted = cpu_corridor_candidate.valid != 0;
+          Statistics::GetInstance().AddCorridorReasoningAttempt(
+              cpu_corridor_candidate.geometric_candidate != 0,
+              corridor_conflict_accepted);
+          if (corridor_conflict_accepted && collect_diagnostics_) {
+            GACBSCorridorReasoningSample sample;
+            sample.parent_node_id = cpu_current_hl_node_id;
+            sample.corridor_id = cpu_corridor_candidate.corridor_id;
+            sample.corridor_length =
+                cpu_corridor_candidate.corridor_length;
+            for (int agent_index = 0; agent_index < 2; ++agent_index) {
+              sample.agent[agent_index] =
+                  cpu_corridor_candidate.agent[agent_index];
+              sample.entry_time[agent_index] =
+                  cpu_corridor_candidate.traversal[agent_index].entry_time;
+              sample.exit_time[agent_index] =
+                  cpu_corridor_candidate.traversal[agent_index].exit_time;
+              sample.earliest_arrival[agent_index] =
+                  cpu_corridor_candidate.earliest_arrival[agent_index];
+              sample.bypass_arrival[agent_index] =
+                  cpu_corridor_candidate.bypass_arrival[agent_index] ==
+                          INT_MAX
+                      ? -1
+                      : cpu_corridor_candidate
+                            .bypass_arrival[agent_index];
+              sample.range_end[agent_index] =
+                  cpu_corridor_candidate.range_end[agent_index];
+            }
+            Statistics::GetInstance().AddGACBSCorridorReasoningSample(
+                sample);
+          }
+        }
         cudaEventRecord(end, 0);
         cudaEventSynchronize(end);
         float run_time;
         cudaEventElapsedTime(&run_time, start, end);
         Statistics::GetInstance().AddConflictTime(run_time/1000.0);
+        const bool split_is_vertex =
+            !corridor_conflict_accepted &&
+            cpu_first_conflict_time % 2 == 0;
         Statistics::GetInstance().AddHighLevelSplit(
-            cpu_first_conflict_time % 2 == 0, cpu_first_conflict_time / 2);
+            split_is_vertex, cpu_first_conflict_time / 2,
+            corridor_conflict_accepted);
         if (collect_diagnostics_) {
           split_impact_collector.RegisterSplit(
               cpu_current_hl_node_id, cpu_current_cost,
-              cpu_first_conflict_time % 2 == 0,
+              split_is_vertex, corridor_conflict_accepted,
               cpu_first_conflict_time / 2);
         }
 
         BuildNewHLNode<<<2, BLOCK_DIM>>>(data, cpu_current_hl_node_id,
-                                         gpu_current_hl_node_id, gpu_is_error);
+                                         gpu_current_hl_node_id, gpu_is_error,
+                                         gpu_corridor_candidate);
         if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
                                   "high_level_child")) {
           break;
@@ -2136,6 +2671,12 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   CHECK(cudaFree(gpu_low_level_node_num));
   if (gpu_split_child_result != nullptr) {
     CHECK(cudaFree(gpu_split_child_result));
+  }
+  if (gpu_corridor_candidate != nullptr) {
+    CHECK(cudaFree(gpu_corridor_candidate));
+    CHECK(cudaFree(gpu_corridor_probe_reachability));
+    CHECK(cudaFree(gpu_corridor_earliest_arrival));
+    CHECK(cudaFree(gpu_corridor_bypass_arrival));
   }
   cudaEventDestroy(start);  // 销毁开始事件
   cudaEventDestroy(end); 

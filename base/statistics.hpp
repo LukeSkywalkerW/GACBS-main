@@ -23,6 +23,9 @@ struct HighLevelConflictImpactAudit {
   std::uint64_t edge_cardinal_conflicts = 0;
   std::uint64_t edge_semi_cardinal_conflicts = 0;
   std::uint64_t edge_non_cardinal_conflicts = 0;
+  std::uint64_t corridor_cardinal_conflicts = 0;
+  std::uint64_t corridor_semi_cardinal_conflicts = 0;
+  std::uint64_t corridor_non_cardinal_conflicts = 0;
   std::uint64_t parent_cost_mismatch_results = 0;
   std::uint64_t duplicate_child_results = 0;
   std::uint64_t invalid_child_index_results = 0;
@@ -42,6 +45,7 @@ struct HighLevelConflictImpactSample {
   int parent_cost = -1;
   int conflict_time = -1;
   bool is_vertex_conflict = false;
+  bool is_corridor_conflict = false;
   bool child_has_path[2] = {false, false};
   int child_cost[2] = {-1, -1};
   HighLevelConflictImpactClass impact_class =
@@ -52,6 +56,18 @@ struct GACBSCorridorTopologyStats {
   std::uint64_t corridor_count = 0;
   std::uint64_t interior_cell_count = 0;
   std::uint64_t max_length = 0;
+};
+
+struct GACBSCorridorReasoningSample {
+  int parent_node_id = -1;
+  int corridor_id = -1;
+  int corridor_length = 0;
+  int agent[2] = {-1, -1};
+  int entry_time[2] = {-1, -1};
+  int exit_time[2] = {-1, -1};
+  int earliest_arrival[2] = {-1, -1};
+  int bypass_arrival[2] = {-1, -1};
+  int range_end[2] = {-1, -1};
 };
 
 class Statistics {
@@ -73,6 +89,10 @@ class Statistics {
     high_level_split_count_ = 0;
     high_level_vertex_conflict_count_ = 0;
     high_level_edge_conflict_count_ = 0;
+    high_level_corridor_conflict_count_ = 0;
+    corridor_reasoning_attempt_count_ = 0;
+    corridor_reasoning_geometric_candidate_count_ = 0;
+    corridor_reasoning_accepted_count_ = 0;
     high_level_children_created_count_ = 0;
     high_level_heap_cost_bound_clear_count_ = 0;
     high_level_buffer_cost_bound_skip_count_ = 0;
@@ -94,6 +114,8 @@ class Statistics {
     edge_constraint_pool_size_ = 0;
     corridor_constraint_pool_size_ = 0;
     corridor_constraint_self_test_passed_ = false;
+    corridor_reasoning_enabled_ = false;
+    corridor_reasoning_samples_.clear();
 
     high_level_state_audit_time_ = 0;
     high_level_state_audit_total_node_count_ = 0;
@@ -136,9 +158,12 @@ class Statistics {
   }
   void AddHighLevelConflictCheck() { ++high_level_conflict_check_count_; }
   void AddHighLevelConflictFreeNode() { ++high_level_conflict_free_count_; }
-  void AddHighLevelSplit(bool is_vertex_conflict, int conflict_time) {
+  void AddHighLevelSplit(bool is_vertex_conflict, int conflict_time,
+                         bool is_corridor_conflict = false) {
     ++high_level_split_count_;
-    if (is_vertex_conflict) {
+    if (is_corridor_conflict) {
+      ++high_level_corridor_conflict_count_;
+    } else if (is_vertex_conflict) {
       ++high_level_vertex_conflict_count_;
     } else {
       ++high_level_edge_conflict_count_;
@@ -147,6 +172,13 @@ class Statistics {
     if (static_cast<std::uint64_t>(conflict_time) > first_conflict_time_max_) {
       first_conflict_time_max_ = static_cast<std::uint64_t>(conflict_time);
     }
+  }
+  void AddCorridorReasoningAttempt(bool geometric_candidate, bool accepted) {
+    ++corridor_reasoning_attempt_count_;
+    if (geometric_candidate) {
+      ++corridor_reasoning_geometric_candidate_count_;
+    }
+    if (accepted) ++corridor_reasoning_accepted_count_;
   }
   void AddHighLevelChildrenCreated(std::uint64_t count) {
     high_level_children_created_count_ += count;
@@ -250,6 +282,13 @@ class Statistics {
   void SetGACBSCorridorConstraintSelfTestPassed(bool passed) {
     corridor_constraint_self_test_passed_ = passed;
   }
+  void SetGACBSCorridorReasoningEnabled(bool enabled) {
+    corridor_reasoning_enabled_ = enabled;
+  }
+  void AddGACBSCorridorReasoningSample(
+      const GACBSCorridorReasoningSample& sample) {
+    corridor_reasoning_samples_.push_back(sample);
+  }
   void SetHighLevelConflictImpactAudit(
       const HighLevelConflictImpactAudit& audit) {
     high_level_conflict_impact_audit_ = audit;
@@ -288,6 +327,18 @@ class Statistics {
   }
   std::uint64_t high_level_edge_conflict_count() const {
     return high_level_edge_conflict_count_;
+  }
+  std::uint64_t high_level_corridor_conflict_count() const {
+    return high_level_corridor_conflict_count_;
+  }
+  std::uint64_t corridor_reasoning_attempt_count() const {
+    return corridor_reasoning_attempt_count_;
+  }
+  std::uint64_t corridor_reasoning_accepted_count() const {
+    return corridor_reasoning_accepted_count_;
+  }
+  std::uint64_t corridor_reasoning_geometric_candidate_count() const {
+    return corridor_reasoning_geometric_candidate_count_;
   }
   std::uint64_t high_level_children_created_count() const {
     return high_level_children_created_count_;
@@ -345,6 +396,13 @@ class Statistics {
   }
   bool corridor_constraint_self_test_passed() const {
     return corridor_constraint_self_test_passed_;
+  }
+  bool corridor_reasoning_enabled() const {
+    return corridor_reasoning_enabled_;
+  }
+  const std::vector<GACBSCorridorReasoningSample>&
+  corridor_reasoning_samples() const {
+    return corridor_reasoning_samples_;
   }
   double high_level_state_audit_time() const {
     return high_level_state_audit_time_;
@@ -421,6 +479,10 @@ class Statistics {
   std::uint64_t high_level_split_count_;
   std::uint64_t high_level_vertex_conflict_count_;
   std::uint64_t high_level_edge_conflict_count_;
+  std::uint64_t high_level_corridor_conflict_count_;
+  std::uint64_t corridor_reasoning_attempt_count_;
+  std::uint64_t corridor_reasoning_geometric_candidate_count_;
+  std::uint64_t corridor_reasoning_accepted_count_;
   std::uint64_t high_level_children_created_count_;
   std::uint64_t high_level_heap_cost_bound_clear_count_;
   std::uint64_t high_level_buffer_cost_bound_skip_count_;
@@ -442,6 +504,8 @@ class Statistics {
   std::uint64_t edge_constraint_pool_size_;
   std::uint64_t corridor_constraint_pool_size_;
   bool corridor_constraint_self_test_passed_;
+  bool corridor_reasoning_enabled_;
+  std::vector<GACBSCorridorReasoningSample> corridor_reasoning_samples_;
 
   double high_level_state_audit_time_;
   std::uint64_t high_level_state_audit_total_node_count_;

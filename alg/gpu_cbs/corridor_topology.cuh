@@ -134,6 +134,12 @@ class CorridorTopology {
     return corridor_id < 0 || corridor_id >= corridor_count_ ? 0
                                                                : length_[corridor_id];
   }
+  __device__ int CellX(int cell_id) const {
+    return cell_id < 0 ? -1 : cell_id / dimy_;
+  }
+  __device__ int CellY(int cell_id) const {
+    return cell_id < 0 ? -1 : cell_id % dimy_;
+  }
 
  private:
   static constexpr int kDirectionX[4] = {1, 0, 0, -1};

@@ -26,6 +26,7 @@ enum class ConflictState {
   kNoConflict,
   kVertexConflict,
   kEdgeConflict,
+  kCorridorConflict,
 };
 struct GPUCBSData {
   
