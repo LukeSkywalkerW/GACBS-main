@@ -12,6 +12,39 @@ The dependency includes:
 The full dataset can be downloaded [here](https://hkustconnect-my.sharepoint.com/:f:/g/personal/mtangag_connect_ust_hk/Eh7x34sU879InscggwkgVgsBEaqy8tkuhqILlcao9_HM7A?e=8KdjAc)
 
 A small dataset is given in ./dataset_sample
+
+### Moving AI benchmark suite
+
+`dataset_sample/movingai/raw` contains the official Moving AI MAPF files for
+five complementary map types: `maze-32-32-2`, `random-32-32-20`,
+`room-64-64-16`, `warehouse-10-20-10-2-1`, and `den312d`.  Both `even` and
+`random` task distributions are included.  `dataset_sample/movingai/cases`
+contains 1,250 ready-to-run YAML instances: 25 official scenarios for every
+map/type pair and 4, 8, 12, 16, and 20 agents per scenario.
+
+The generated YAML retains source map, scenario type, source scenario file,
+and scenario ID in a `benchmark` section.  It uses exactly the official start
+and goal coordinates and preserves all standard obstacles.  The selected maps
+contain only uniform-cost passable terrain and obstacles, matching this
+project's four-neighbour grid environment.  The Moving AI benchmark's `even`
+and `random` labels describe how start-goal tasks were generated, rather than
+different map formats; use `even` as the main balanced suite and `random` as a
+stress suite.
+
+To regenerate the local suite after downloading or changing the raw files:
+
+```powershell
+python .\tools\convert_movingai_mapf.py
+```
+
+To run one comparable 20-agent suite with the existing GACBS audit script:
+
+```powershell
+.\scripts\run_gacbs_audit_batch.ps1 -DatasetRoot dataset_sample/movingai/cases/maze-32-32-2/even -AgentCounts 20 -TimeLimitSeconds 60 -Repetitions 3 -OutputDirectory results/movingai-maze-even-20
+```
+
+Source: [Moving AI MAPF benchmark](https://movingai.com/benchmarks/mapf/index.html)
+and its [map/scenario format documentation](https://movingai.com/benchmarks/formats.html).
 ## Compile
 To build the project, using the following instructions
 ```shell
