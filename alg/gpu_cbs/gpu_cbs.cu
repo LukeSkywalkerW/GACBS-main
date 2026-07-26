@@ -7,10 +7,13 @@
 #include <vector>
 
 #include "alg/gpu_conf.h"
+#include "alg/gpu_cbs/conflict_candidate_pool.cuh"
 #include "alg/gpu_cbs/gpu_cbs.cuh"
 #include "alg/gpu_cbs/hl_constraint_state.cuh"
 #include "base/statistics.hpp"
 namespace gpu_cbs {
+
+constexpr int kConflictCandidatePoolCapacity = 65536;
 
 __global__ void SetupRandomSeed(unsigned long long seed, curandState* states) {
   int thread_id = blockIdx.x * blockDim.x + threadIdx.x;
@@ -859,6 +862,11 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
       enable_corridor_reasoning_);
   Statistics::GetInstance().SetGACBSCorridorPruningEnabled(
       enable_corridor_pruning_);
+  Statistics::GetInstance().SetGACBSConflictCandidateEnumerationEnabled(
+      enable_conflict_candidate_enumeration_,
+      enable_conflict_candidate_enumeration_
+          ? kConflictCandidatePoolCapacity
+          : 0);
 
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
@@ -2296,6 +2304,119 @@ __global__ void GetFirstConflict(GPUCBSData *data, int *current_node_id,
   }
 }
 
+__global__ void ResetConflictCandidatePool(ConflictCandidatePool *pool) {
+  if (blockIdx.x == 0 && threadIdx.x == 0) {
+    pool->Reset();
+  }
+}
+
+__device__ void DecodeAgentPair(int pair_index, int agent_count,
+                                int *agent1, int *agent2) {
+  int first = 0;
+  int row_length = agent_count - 1;
+  while (pair_index >= row_length) {
+    pair_index -= row_length;
+    ++first;
+    --row_length;
+  }
+  *agent1 = first;
+  *agent2 = first + 1 + pair_index;
+}
+
+__device__ bool MatchesSelectedConflict(
+    const ConflictCandidate& candidate, const GPUCBSData *data) {
+  const bool selected_vertex =
+      data->conflict_state == ConflictState::kVertexConflict;
+  const bool candidate_vertex =
+      candidate.type == ConflictCandidateType::kVertex;
+  if (selected_vertex != candidate_vertex ||
+      candidate.time != data->conflict[2]) {
+    return false;
+  }
+
+  const bool same_order =
+      candidate.agent1 == data->conflict[0] &&
+      candidate.agent2 == data->conflict[1];
+  const bool reverse_order =
+      candidate.agent1 == data->conflict[1] &&
+      candidate.agent2 == data->conflict[0];
+  if (!same_order && !reverse_order) return false;
+
+  if (candidate_vertex) {
+    return candidate.x1 == data->conflict[3] &&
+           candidate.y1 == data->conflict[4];
+  }
+  if (same_order) {
+    return candidate.x1 == data->conflict[3] &&
+           candidate.y1 == data->conflict[4] &&
+           candidate.x2 == data->conflict[5] &&
+           candidate.y2 == data->conflict[6];
+  }
+  return candidate.x1 == data->conflict[5] &&
+         candidate.y1 == data->conflict[6] &&
+         candidate.x2 == data->conflict[3] &&
+         candidate.y2 == data->conflict[4];
+}
+
+// Enumerates every unordered agent-pair/time conflict into a separate GPU
+// buffer. It deliberately reads, but never writes, the selected conflict or
+// any CBS search structure.
+__global__ void EnumerateConflictCandidates(
+    GPUCBSData *data, int current_node_id, ConflictCandidatePool *pool) {
+  const HLNode &node = data->hl_node_pool->GetData(current_node_id);
+  const int agent_count = node.agent_path_range.Length();
+  const int pair_index = blockIdx.x;
+  const int pair_count = agent_count * (agent_count - 1) / 2;
+  if (pair_index >= pair_count) return;
+
+  const int time = blockIdx.y * blockDim.x + threadIdx.x;
+  if (time > node.max_time) return;
+
+  int agent1;
+  int agent2;
+  DecodeAgentPair(pair_index, agent_count, &agent1, &agent2);
+  const Range path1 = data->agent_path_pool->GetData(
+      node.agent_path_range.l + agent1);
+  const Range path2 = data->agent_path_pool->GetData(
+      node.agent_path_range.l + agent2);
+  const int path1_id = min(path1.l + time, path1.r);
+  const int path2_id = min(path2.l + time, path2.r);
+  const int first_x = data->path_pool->GetX(path1_id);
+  const int first_y = data->path_pool->GetY(path1_id);
+  const int second_x = data->path_pool->GetX(path2_id);
+  const int second_y = data->path_pool->GetY(path2_id);
+
+  if (first_x == second_x && first_y == second_y) {
+    const ConflictCandidate candidate{
+        agent1, agent2, time, first_x, first_y, -1, -1,
+        ConflictCandidateType::kVertex};
+    pool->Add(candidate);
+    if (MatchesSelectedConflict(candidate, data)) {
+      atomicExch(&pool->selected_candidate_present, 1);
+    }
+    return;
+  }
+
+  if (path1.l + time + 1 > path1.r ||
+      path2.l + time + 1 > path2.r) {
+    return;
+  }
+  const int first_next_x = data->path_pool->GetX(path1.l + time + 1);
+  const int first_next_y = data->path_pool->GetY(path1.l + time + 1);
+  const int second_next_x = data->path_pool->GetX(path2.l + time + 1);
+  const int second_next_y = data->path_pool->GetY(path2.l + time + 1);
+  if (first_x == second_next_x && first_y == second_next_y &&
+      second_x == first_next_x && second_y == first_next_y) {
+    const ConflictCandidate candidate{
+        agent1, agent2, time, first_x, first_y, first_next_x, first_next_y,
+        ConflictCandidateType::kEdge};
+    pool->Add(candidate);
+    if (MatchesSelectedConflict(candidate, data)) {
+      atomicExch(&pool->selected_candidate_present, 1);
+    }
+  }
+}
+
 __global__ void GetSolution(int min_cost_node_id, GPUCBSData *data,
                             int *gpu_path_size, int *gpu_path) {
   int tid = threadIdx.x;
@@ -2399,6 +2520,9 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   int *gpu_corridor_probe_reachability = nullptr;
   int *gpu_corridor_earliest_arrival = nullptr;
   int *gpu_corridor_bypass_arrival = nullptr;
+  ConflictCandidate *gpu_conflict_candidates = nullptr;
+  ConflictCandidatePool cpu_conflict_candidate_pool{};
+  ConflictCandidatePool *gpu_conflict_candidate_pool = nullptr;
   const int corridor_probe_cell_count = env_.dimx() * env_.dimy();
   if (enable_corridor_reasoning_) {
     CHECK(cudaMalloc(&gpu_corridor_candidate,
@@ -2408,6 +2532,25 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         static_cast<size_t>(4) * corridor_probe_cell_count * sizeof(int)));
     CHECK(cudaMalloc(&gpu_corridor_earliest_arrival, 2 * sizeof(int)));
     CHECK(cudaMalloc(&gpu_corridor_bypass_arrival, 2 * sizeof(int)));
+  }
+  if (enable_conflict_candidate_enumeration_) {
+    CHECK(cudaMalloc(
+        &gpu_conflict_candidates,
+        static_cast<size_t>(kConflictCandidatePoolCapacity) *
+            sizeof(ConflictCandidate)));
+    cpu_conflict_candidate_pool.candidates = gpu_conflict_candidates;
+    cpu_conflict_candidate_pool.capacity =
+        kConflictCandidatePoolCapacity;
+    cpu_conflict_candidate_pool.total_count = 0;
+    cpu_conflict_candidate_pool.vertex_count = 0;
+    cpu_conflict_candidate_pool.edge_count = 0;
+    cpu_conflict_candidate_pool.selected_candidate_present = 0;
+    CHECK(cudaMalloc(&gpu_conflict_candidate_pool,
+                     sizeof(ConflictCandidatePool)));
+    CHECK(cudaMemcpy(gpu_conflict_candidate_pool,
+                     &cpu_conflict_candidate_pool,
+                     sizeof(ConflictCandidatePool),
+                     cudaMemcpyHostToDevice));
   }
   HLSplitImpactCollector split_impact_collector;
   if (collect_diagnostics_) {
@@ -2502,6 +2645,33 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
                                   "first_conflict")) {
           break;
+        }
+        if (enable_conflict_candidate_enumeration_) {
+          ResetConflictCandidatePool<<<1, 1>>>(
+              gpu_conflict_candidate_pool);
+          const int pair_count =
+              static_cast<int>(agents.size() * (agents.size() - 1) / 2);
+          constexpr int kEnumerationBlockSize = 256;
+          const int time_block_count =
+              (PATH_CAPACITY + 1 + kEnumerationBlockSize - 1) /
+              kEnumerationBlockSize;
+          EnumerateConflictCandidates<<<
+              dim3(pair_count, time_block_count), kEnumerationBlockSize>>>(
+              data, cpu_current_hl_node_id, gpu_conflict_candidate_pool);
+          CHECK(cudaMemcpy(&cpu_conflict_candidate_pool,
+                           gpu_conflict_candidate_pool,
+                           sizeof(ConflictCandidatePool),
+                           cudaMemcpyDeviceToHost));
+          const std::uint64_t candidate_count =
+              cpu_conflict_candidate_pool.total_count;
+          const std::uint64_t stored_count = std::min<std::uint64_t>(
+              candidate_count, kConflictCandidatePoolCapacity);
+          Statistics::GetInstance().AddGACBSConflictCandidateEnumeration(
+              cpu_current_hl_node_id, cpu_first_conflict_time / 2,
+              cpu_first_conflict_time % 2 == 0, candidate_count,
+              stored_count, cpu_conflict_candidate_pool.vertex_count,
+              cpu_conflict_candidate_pool.edge_count,
+              cpu_conflict_candidate_pool.selected_candidate_present != 0);
         }
         bool corridor_conflict_accepted = false;
         if (enable_corridor_reasoning_) {
@@ -2692,6 +2862,10 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     CHECK(cudaFree(gpu_corridor_probe_reachability));
     CHECK(cudaFree(gpu_corridor_earliest_arrival));
     CHECK(cudaFree(gpu_corridor_bypass_arrival));
+  }
+  if (gpu_conflict_candidate_pool != nullptr) {
+    CHECK(cudaFree(gpu_conflict_candidate_pool));
+    CHECK(cudaFree(gpu_conflict_candidates));
   }
   cudaEventDestroy(start);  // 销毁开始事件
   cudaEventDestroy(end); 

@@ -2,7 +2,8 @@ param(
     [string]$DatasetRoot = "dataset_sample/room-64-64-8",
     [string]$OutputDirectory = "results/gacbs-audit",
     [string]$Executable = "build/Release/main.exe",
-    [ValidateSet("gacbs", "gacbs_corridor_screen", "gacbs_corridor")]
+    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_corridor_screen",
+        "gacbs_corridor")]
     [string]$Algorithm = "gacbs",
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
@@ -152,6 +153,30 @@ foreach ($instance in $instances) {
             high_level_splits = Get-DiagnosticValue $diagnosticsPath `
                 "split_events"
             high_level_nodes = Get-DiagnosticValue $diagnosticsPath "high_level_nodes_materialized"
+            candidate_enumeration_runs = Get-DiagnosticValue `
+                $diagnosticsPath "enumeration_runs"
+            conflict_candidates_total = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_total"
+            vertex_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "vertex_candidates"
+            edge_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "edge_candidates"
+            multi_candidate_nodes = Get-DiagnosticValue `
+                $diagnosticsPath "nodes_with_multiple_candidates"
+            candidates_per_node_mean = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_per_node_mean"
+            candidates_per_node_max = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_per_node_max"
+            candidate_pool_overflow_nodes = Get-DiagnosticValue `
+                $diagnosticsPath "overflow_nodes"
+            candidate_pool_dropped = Get-DiagnosticValue `
+                $diagnosticsPath "dropped_candidates"
+            selected_candidate_checks = Get-DiagnosticValue `
+                $diagnosticsPath "selected_candidate_checks"
+            selected_candidate_present = Get-DiagnosticValue `
+                $diagnosticsPath "selected_candidate_present"
+            selected_candidate_coverage = Get-DiagnosticValue `
+                $diagnosticsPath "selected_candidate_coverage"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

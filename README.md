@@ -92,6 +92,9 @@ On Windows, the helper script configures, builds, and runs a sample:
 
 The executable supports these algorithms:
 - `gacbs`: GPU-accelerated CBS from this project.
+- `gacbs_pc_screen`: enumerates all standard vertex/edge conflict candidates
+  into a GPU-resident pool and exports diagnostics, while retaining the
+  original GACBS selected conflict and split.
 - `gacbs_corridor`: GACBS with GPU-native standard corridor reasoning.
 - `gacbs_corridor_screen`: runs the same GPU corridor detection and
   safe-interval validation but deliberately keeps the original vertex/edge
@@ -141,6 +144,39 @@ materialized CT node. It groups nodes with a dual 64-bit constraint fingerprint
 and then compares every candidate pair atom by atom, so a hash match alone is
 never reported as a duplicate. The audit does not prune or alter the returned
 solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
+
+### GPU conflict candidate screening
+
+`gacbs_pc_screen` is the non-invasive first stage of GACBS-PC. For every
+conflict-bearing CT node, one GPU block is assigned to each unordered agent
+pair and its threads scan the node's path horizon. Every vertex or edge
+conflict is appended with an atomic index to a reusable, GPU-resident pool
+with capacity 65,536. Counters continue past capacity, so `overflow_nodes` and
+`dropped_candidates` report any candidates that could not be retained.
+
+The screening kernel reads the path set and the already selected conflict, but
+does not write the selected conflict, high-level heap, constraints, random
+state, or child nodes. Therefore the original GACBS conflict remains the only
+split input. The `conflict_candidate_enumeration` diagnostics section reports
+candidate totals and type counts, per-node count buckets, overflow, and the
+fraction of original selected conflicts recovered by enumeration. A
+`selected_candidate_coverage` of `1` is the key consistency check.
+
+```powershell
+.\build\Release\main.exe `
+  --input .\dataset_sample\movingai\cases\random-32-32-20\even\16-02.yaml `
+  --output .\pc-screen-solution.yaml `
+  --algorithm gacbs_pc_screen `
+  --gacbs-seed 1 `
+  --gacbs-time-limit 60 `
+  --gacbs-diagnostics .\pc-screen-diagnostics.yaml
+```
+
+Run the synthetic multi-candidate regression with:
+
+```powershell
+.\scripts\test_gacbs_pc_screen.ps1
+```
 
 Every GACBS run now builds a static corridor-topology index once from the map
 and keeps it resident on the GPU. `static_map` reports the number of maximal

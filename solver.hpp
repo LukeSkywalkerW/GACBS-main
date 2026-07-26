@@ -40,6 +40,13 @@ class Solver {
                                                collect_gacbs_diagnostics,
                                                gacbs_random_seed,
                                                gacbs_time_limit_seconds);
+    } else if (key == "gacbs_pc_screen" ||
+               key == "gpu_cbs_pc_screen" ||
+               key == "gacbs_pcs") {
+      alg_name_ = "GACBS-PC-Screen";
+      alg_ = std::make_shared<gpu_cbs::GPUCBS>(
+          env, collect_gacbs_diagnostics, gacbs_random_seed,
+          gacbs_time_limit_seconds, false, false, true);
     } else if (key == "gacbs_corridor" || key == "gpu_cbs_corridor" ||
                key == "gacbs_c") {
       alg_name_ = "GACBS-Corridor";

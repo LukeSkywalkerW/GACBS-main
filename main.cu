@@ -80,6 +80,7 @@ const char* ConflictImpactClassName(HighLevelConflictImpactClass value) {
 bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
                            double runtime_seconds, int final_cost,
                            int final_makespan,
+                           const std::string& method_name,
                            unsigned long long random_seed,
                            double time_limit_seconds) {
   std::ofstream out(output_file);
@@ -90,8 +91,8 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
   }
 
   const Statistics& stats = Statistics::GetInstance();
-  out << "schema_version: 1" << std::endl;
-  out << "method: GACBS" << std::endl;
+  out << "schema_version: 2" << std::endl;
+  out << "method: " << method_name << std::endl;
   out << "final_success: " << (final_success ? "true" : "false")
       << std::endl;
   out << "final_cost: " << final_cost << std::endl;
@@ -164,6 +165,92 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << std::endl;
   out << "    first_conflict_time_max: " << stats.first_conflict_time_max()
       << std::endl;
+  const GACBSConflictCandidateEnumeration& candidate_audit =
+      stats.gacbs_conflict_candidate_enumeration();
+  const double candidates_per_node_mean =
+      candidate_audit.enumeration_runs == 0
+          ? 0.0
+          : static_cast<double>(candidate_audit.candidates_total) /
+                candidate_audit.enumeration_runs;
+  const double selected_candidate_coverage =
+      candidate_audit.selected_candidate_checks == 0
+          ? 0.0
+          : static_cast<double>(candidate_audit.selected_candidate_present) /
+                candidate_audit.selected_candidate_checks;
+  out << "  conflict_candidate_enumeration:" << std::endl;
+  out << "    enabled: "
+      << (candidate_audit.enabled ? "true" : "false") << std::endl;
+  out << "    pool_capacity: " << candidate_audit.pool_capacity
+      << std::endl;
+  out << "    enumeration_runs: " << candidate_audit.enumeration_runs
+      << std::endl;
+  out << "    candidates_total: " << candidate_audit.candidates_total
+      << std::endl;
+  out << "    vertex_candidates: " << candidate_audit.vertex_candidates
+      << std::endl;
+  out << "    edge_candidates: " << candidate_audit.edge_candidates
+      << std::endl;
+  out << "    nodes_with_zero_candidates: "
+      << candidate_audit.nodes_with_zero_candidates << std::endl;
+  out << "    nodes_with_one_candidate: "
+      << candidate_audit.nodes_with_one_candidate << std::endl;
+  out << "    nodes_with_multiple_candidates: "
+      << candidate_audit.nodes_with_multiple_candidates << std::endl;
+  out << "    candidates_per_node_mean: " << candidates_per_node_mean
+      << std::endl;
+  out << "    candidates_per_node_max: "
+      << candidate_audit.candidates_per_node_max << std::endl;
+  out << "    overflow_nodes: " << candidate_audit.overflow_nodes
+      << std::endl;
+  out << "    dropped_candidates: "
+      << candidate_audit.dropped_candidates << std::endl;
+  out << "    selected_candidate_checks: "
+      << candidate_audit.selected_candidate_checks << std::endl;
+  out << "    selected_candidate_present: "
+      << candidate_audit.selected_candidate_present << std::endl;
+  out << "    selected_candidate_coverage: "
+      << selected_candidate_coverage << std::endl;
+  out << "    candidate_count_buckets:" << std::endl;
+  out << "      zero: " << candidate_audit.nodes_with_zero_candidates
+      << std::endl;
+  out << "      one: " << candidate_audit.nodes_with_one_candidate
+      << std::endl;
+  out << "      two_to_four: "
+      << candidate_audit.candidate_count_bucket_2_to_4 << std::endl;
+  out << "      five_to_eight: "
+      << candidate_audit.candidate_count_bucket_5_to_8 << std::endl;
+  out << "      nine_to_sixteen: "
+      << candidate_audit.candidate_count_bucket_9_to_16 << std::endl;
+  out << "      seventeen_plus: "
+      << candidate_audit.candidate_count_bucket_17_plus << std::endl;
+  const auto& candidate_samples =
+      stats.gacbs_conflict_candidate_samples();
+  out << "    sample_count: " << candidate_samples.size() << std::endl;
+  out << "    samples_truncated: "
+      << (candidate_audit.enumeration_runs > candidate_samples.size()
+              ? "true"
+              : "false")
+      << std::endl;
+  out << "    records:" << std::endl;
+  for (const GACBSConflictCandidateSample& sample : candidate_samples) {
+    out << "      - high_level_node_id: " << sample.high_level_node_id
+        << std::endl;
+    out << "        selected_conflict_time: "
+        << sample.selected_conflict_time << std::endl;
+    out << "        selected_conflict_type: "
+        << (sample.selected_is_vertex_conflict ? "vertex" : "edge")
+        << std::endl;
+    out << "        candidate_count: " << sample.candidate_count
+        << std::endl;
+    out << "        stored_count: " << sample.stored_count << std::endl;
+    out << "        vertex_count: " << sample.vertex_count << std::endl;
+    out << "        edge_count: " << sample.edge_count << std::endl;
+    out << "        selected_candidate_present: "
+        << (sample.selected_candidate_present ? "true" : "false")
+        << std::endl;
+    out << "        overflow: " << (sample.overflow ? "true" : "false")
+        << std::endl;
+  }
   out << "  low_level:" << std::endl;
   out << "    initial_tasks: " << stats.initial_low_level_task_count()
       << std::endl;
@@ -389,8 +476,9 @@ int main(int argc, char* argv[]) {
       "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
       "GACBS soft time limit in seconds; checked between GPU batches")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
-      "algorithm: gacbs, gacbs_corridor_screen, gacbs_corridor, cbs, ecbs, "
-      "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic")(
+      "algorithm: gacbs, gacbs_pc_screen, gacbs_corridor_screen, "
+      "gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
+      "cbsh2, cbsh2_sipp, cbsh2_basic")(
       "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
       "suboptimality bound for ECBS/ECBS-TA")(
       "max-task-assignments", po::value<size_t>(&max_task_assignments)
@@ -580,19 +668,21 @@ int main(int argc, char* argv[]) {
                 gacbs_time_limit);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
-              << ". Supported algorithms: gacbs, gacbs_corridor_screen, "
-                 "gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, "
-                 "simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic"
+              << ". Supported algorithms: gacbs, gacbs_pc_screen, "
+                 "gacbs_corridor_screen, gacbs_corridor, cbs, ecbs, "
+                 "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, "
+                 "cbsh2_basic"
               << std::endl;
     return 1;
   }
   alg_name = solver.algorithm_name();
   const bool is_gacbs =
-      alg_name == "GACBS" || alg_name == "GACBS-Corridor-Screen" ||
+      alg_name == "GACBS" || alg_name == "GACBS-PC-Screen" ||
+      alg_name == "GACBS-Corridor-Screen" ||
       alg_name == "GACBS-Corridor";
   if (!gacbs_diagnostics_file.empty() && !is_gacbs) {
     std::cerr << "--gacbs-diagnostics requires algorithm gacbs, "
-                 "gacbs_corridor_screen, or gacbs_corridor"
+                 "gacbs_pc_screen, gacbs_corridor_screen, or gacbs_corridor"
               << std::endl;
     return 1;
   }
@@ -601,7 +691,8 @@ int main(int argc, char* argv[]) {
   if (!is_gacbs &&
       (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
     std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm "
-                 "gacbs, gacbs_corridor_screen, or gacbs_corridor"
+                 "gacbs, gacbs_pc_screen, gacbs_corridor_screen, or "
+                 "gacbs_corridor"
               << std::endl;
     return 1;
   }
@@ -642,7 +733,7 @@ int main(int argc, char* argv[]) {
 
     std::ofstream out(outputFile);
     out << "method: " << alg_name << std::endl;
-    if (alg_name == "GACBS") {
+    if (is_gacbs) {
       out << "grid_dim: " << GRID_DIM << std::endl;
       out << "block_dim: " << BLOCK_DIM << std::endl;
     }
@@ -656,7 +747,7 @@ int main(int argc, char* argv[]) {
     out << "  cost: " << final_cost << std::endl;
     out << "  makespan: " << final_makespan << std::endl;
     out << "  runtime: " << timer.ElapsedSeconds() << std::endl;
-    if (alg_name == "GACBS") {
+    if (is_gacbs) {
       out << "  Part1: " << Statistics::GetInstance().initialize_time()
           << std::endl;
       out << "  Part2: " << Statistics::GetInstance().conflict_time()
@@ -682,7 +773,8 @@ int main(int argc, char* argv[]) {
   if (is_gacbs && !gacbs_diagnostics_file.empty() &&
       !WriteGacbsDiagnostics(gacbs_diagnostics_file, success,
                              timer.ElapsedSeconds(), final_cost,
-                             final_makespan, gacbs_seed, gacbs_time_limit)) {
+                             final_makespan, alg_name, gacbs_seed,
+                             gacbs_time_limit)) {
     return 1;
   }
   // cudaDeviceReset();

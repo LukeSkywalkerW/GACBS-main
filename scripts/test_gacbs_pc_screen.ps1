@@ -1,0 +1,104 @@
+param(
+    [string]$Executable = ".\build\Release\main.exe",
+    [string]$Case = ".\dataset_sample\conflict_candidate_pool\four-way-crossing-4.yaml",
+    [string]$OutputDirectory = ".\tmp\gacbs-pc-screen-regression",
+    [int]$TimeLimitSeconds = 30,
+    [UInt64]$Seed = 1
+)
+
+$ErrorActionPreference = "Stop"
+
+function Read-YamlScalar {
+    param(
+        [string]$Path,
+        [string]$Key
+    )
+    $match = Select-String -LiteralPath $Path -Pattern "^\s*${Key}:\s*(.+)\s*$" |
+        Select-Object -First 1
+    if ($null -eq $match) {
+        throw "Missing key '$Key' in $Path"
+    }
+    return $match.Matches[0].Groups[1].Value.Trim()
+}
+
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+
+$baselineDiagnostics = Join-Path $OutputDirectory "baseline-diagnostics.yaml"
+$screenDiagnostics = Join-Path $OutputDirectory "pc-screen-diagnostics.yaml"
+
+& $Executable --input $Case `
+    --output (Join-Path $OutputDirectory "baseline-solution.yaml") `
+    --algorithm gacbs `
+    --gacbs-seed $Seed `
+    --gacbs-time-limit $TimeLimitSeconds `
+    --gacbs-diagnostics $baselineDiagnostics
+if ($LASTEXITCODE -ne 0) {
+    throw "Baseline GACBS process failed with exit code $LASTEXITCODE"
+}
+
+& $Executable --input $Case `
+    --output (Join-Path $OutputDirectory "pc-screen-solution.yaml") `
+    --algorithm gacbs_pc_screen `
+    --gacbs-seed $Seed `
+    --gacbs-time-limit $TimeLimitSeconds `
+    --gacbs-diagnostics $screenDiagnostics
+if ($LASTEXITCODE -ne 0) {
+    throw "GACBS-PC-Screen process failed with exit code $LASTEXITCODE"
+}
+
+$baselineSuccess = Read-YamlScalar $baselineDiagnostics "final_success"
+$screenSuccess = Read-YamlScalar $screenDiagnostics "final_success"
+$baselineCost = [int](Read-YamlScalar $baselineDiagnostics "final_cost")
+$screenCost = [int](Read-YamlScalar $screenDiagnostics "final_cost")
+$baselineEnumerationEnabled =
+    Read-YamlScalar $baselineDiagnostics "enabled"
+$screenEnumerationEnabled =
+    Read-YamlScalar $screenDiagnostics "enabled"
+$enumerationRuns =
+    [int](Read-YamlScalar $screenDiagnostics "enumeration_runs")
+$candidateCount =
+    [int](Read-YamlScalar $screenDiagnostics "candidates_total")
+$multipleCandidateNodes =
+    [int](Read-YamlScalar $screenDiagnostics "nodes_with_multiple_candidates")
+$selectedChecks =
+    [int](Read-YamlScalar $screenDiagnostics "selected_candidate_checks")
+$selectedPresent =
+    [int](Read-YamlScalar $screenDiagnostics "selected_candidate_present")
+$overflowNodes =
+    [int](Read-YamlScalar $screenDiagnostics "overflow_nodes")
+$corridorConstraints =
+    [int](Read-YamlScalar $screenDiagnostics "corridor_constraints_materialized")
+
+if ($baselineSuccess -ne "true" -or $screenSuccess -ne "true") {
+    throw "Baseline and PC screen modes must both solve the regression case"
+}
+if ($baselineCost -ne $screenCost) {
+    throw "Cost mismatch: baseline=$baselineCost pc_screen=$screenCost"
+}
+if ($baselineEnumerationEnabled -ne "false" -or
+    $screenEnumerationEnabled -ne "true") {
+    throw "Conflict candidate enumeration mode flags are incorrect"
+}
+if ($enumerationRuns -lt 1 -or $candidateCount -lt 1) {
+    throw "PC screen mode did not enumerate conflict candidates"
+}
+if ($multipleCandidateNodes -lt 1) {
+    throw "Regression case did not expose a multi-candidate CT node"
+}
+if ($selectedChecks -ne $selectedPresent) {
+    throw ("Selected conflict coverage failed: checks=$selectedChecks " +
+        "present=$selectedPresent")
+}
+if ($overflowNodes -ne 0) {
+    throw "Regression case unexpectedly overflowed the candidate pool"
+}
+if ($corridorConstraints -ne 0) {
+    throw "PC screen mode must not materialize corridor constraints"
+}
+
+Write-Host "GACBS-PC-Screen regression passed."
+Write-Host "  optimal cost: $screenCost"
+Write-Host "  enumeration runs: $enumerationRuns"
+Write-Host "  candidates: $candidateCount"
+Write-Host "  multi-candidate nodes: $multipleCandidateNodes"
+Write-Host "  selected conflict coverage: $selectedPresent/$selectedChecks"

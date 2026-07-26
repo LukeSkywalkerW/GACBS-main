@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -70,6 +71,39 @@ struct GACBSCorridorReasoningSample {
   int range_end[2] = {-1, -1};
 };
 
+struct GACBSConflictCandidateEnumeration {
+  bool enabled = false;
+  std::uint64_t pool_capacity = 0;
+  std::uint64_t enumeration_runs = 0;
+  std::uint64_t candidates_total = 0;
+  std::uint64_t vertex_candidates = 0;
+  std::uint64_t edge_candidates = 0;
+  std::uint64_t nodes_with_zero_candidates = 0;
+  std::uint64_t nodes_with_one_candidate = 0;
+  std::uint64_t nodes_with_multiple_candidates = 0;
+  std::uint64_t candidates_per_node_max = 0;
+  std::uint64_t overflow_nodes = 0;
+  std::uint64_t dropped_candidates = 0;
+  std::uint64_t selected_candidate_checks = 0;
+  std::uint64_t selected_candidate_present = 0;
+  std::uint64_t candidate_count_bucket_2_to_4 = 0;
+  std::uint64_t candidate_count_bucket_5_to_8 = 0;
+  std::uint64_t candidate_count_bucket_9_to_16 = 0;
+  std::uint64_t candidate_count_bucket_17_plus = 0;
+};
+
+struct GACBSConflictCandidateSample {
+  int high_level_node_id = -1;
+  int selected_conflict_time = -1;
+  bool selected_is_vertex_conflict = false;
+  std::uint64_t candidate_count = 0;
+  std::uint64_t stored_count = 0;
+  std::uint64_t vertex_count = 0;
+  std::uint64_t edge_count = 0;
+  bool selected_candidate_present = false;
+  bool overflow = false;
+};
+
 class Statistics {
  public:
   Statistics() { Reset(); }
@@ -135,6 +169,9 @@ class Statistics {
     high_level_conflict_impact_audit_ = HighLevelConflictImpactAudit{};
     high_level_conflict_impact_samples_.clear();
     gacbs_corridor_topology_stats_ = GACBSCorridorTopologyStats{};
+    gacbs_conflict_candidate_enumeration_ =
+        GACBSConflictCandidateEnumeration{};
+    gacbs_conflict_candidate_samples_.clear();
     gacbs_timed_out_ = false;
     gacbs_out_of_memory_ = false;
     gacbs_out_of_memory_source_ = "none";
@@ -307,6 +344,63 @@ class Statistics {
       const std::vector<HighLevelConflictImpactSample>& samples) {
     high_level_conflict_impact_samples_ = samples;
   }
+  void SetGACBSConflictCandidateEnumerationEnabled(
+      bool enabled, std::uint64_t pool_capacity) {
+    gacbs_conflict_candidate_enumeration_.enabled = enabled;
+    gacbs_conflict_candidate_enumeration_.pool_capacity =
+        enabled ? pool_capacity : 0;
+  }
+  void AddGACBSConflictCandidateEnumeration(
+      int high_level_node_id, int selected_conflict_time,
+      bool selected_is_vertex_conflict, std::uint64_t candidate_count,
+      std::uint64_t stored_count, std::uint64_t vertex_count,
+      std::uint64_t edge_count, bool selected_candidate_present) {
+    GACBSConflictCandidateEnumeration& audit =
+        gacbs_conflict_candidate_enumeration_;
+    ++audit.enumeration_runs;
+    audit.candidates_total += candidate_count;
+    audit.vertex_candidates += vertex_count;
+    audit.edge_candidates += edge_count;
+    if (candidate_count == 0) {
+      ++audit.nodes_with_zero_candidates;
+    } else if (candidate_count == 1) {
+      ++audit.nodes_with_one_candidate;
+    } else {
+      ++audit.nodes_with_multiple_candidates;
+      if (candidate_count <= 4) {
+        ++audit.candidate_count_bucket_2_to_4;
+      } else if (candidate_count <= 8) {
+        ++audit.candidate_count_bucket_5_to_8;
+      } else if (candidate_count <= 16) {
+        ++audit.candidate_count_bucket_9_to_16;
+      } else {
+        ++audit.candidate_count_bucket_17_plus;
+      }
+    }
+    if (candidate_count > audit.candidates_per_node_max) {
+      audit.candidates_per_node_max = candidate_count;
+    }
+    const bool overflow = candidate_count > stored_count;
+    if (overflow) {
+      ++audit.overflow_nodes;
+      audit.dropped_candidates += candidate_count - stored_count;
+    }
+    ++audit.selected_candidate_checks;
+    if (selected_candidate_present) {
+      ++audit.selected_candidate_present;
+    }
+
+    constexpr std::size_t kMaxConflictCandidateSamples = 128;
+    if (gacbs_conflict_candidate_samples_.size() <
+        kMaxConflictCandidateSamples) {
+      gacbs_conflict_candidate_samples_.push_back(
+          GACBSConflictCandidateSample{
+              high_level_node_id, selected_conflict_time,
+              selected_is_vertex_conflict, candidate_count, stored_count,
+              vertex_count, edge_count, selected_candidate_present,
+              overflow});
+    }
+  }
 
 
   static Statistics& GetInstance(void) {
@@ -473,6 +567,14 @@ class Statistics {
   const GACBSCorridorTopologyStats& gacbs_corridor_topology_stats() const {
     return gacbs_corridor_topology_stats_;
   }
+  const GACBSConflictCandidateEnumeration&
+  gacbs_conflict_candidate_enumeration() const {
+    return gacbs_conflict_candidate_enumeration_;
+  }
+  const std::vector<GACBSConflictCandidateSample>&
+  gacbs_conflict_candidate_samples() const {
+    return gacbs_conflict_candidate_samples_;
+  }
   bool gacbs_timed_out() const { return gacbs_timed_out_; }
   bool gacbs_out_of_memory() const { return gacbs_out_of_memory_; }
   const std::string& gacbs_out_of_memory_source() const {
@@ -542,6 +644,9 @@ class Statistics {
   std::vector<HighLevelConflictImpactSample>
       high_level_conflict_impact_samples_;
   GACBSCorridorTopologyStats gacbs_corridor_topology_stats_;
+  GACBSConflictCandidateEnumeration gacbs_conflict_candidate_enumeration_;
+  std::vector<GACBSConflictCandidateSample>
+      gacbs_conflict_candidate_samples_;
   bool gacbs_timed_out_;
   bool gacbs_out_of_memory_;
   std::string gacbs_out_of_memory_source_;
