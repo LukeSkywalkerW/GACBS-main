@@ -217,6 +217,16 @@ foreach ($instance in $instances) {
                 $diagnosticsPath "rank_5_to_8"
             selected_priority_rank_9_plus = Get-DiagnosticValue `
                 $diagnosticsPath "rank_9_plus"
+            same_cost_probe_tasks_expected = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_tasks_expected"
+            same_cost_probe_tasks_materialized = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_tasks_materialized"
+            same_cost_probe_tasks_dropped = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_tasks_dropped"
+            same_cost_probe_task_validation_errors = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_task_validation_errors"
+            same_cost_probe_tasks_executed = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_tasks_executed"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

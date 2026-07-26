@@ -138,6 +138,21 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
     $rank9Plus = [int64](($Rows | ForEach-Object {
         Convert-ToInt64 $_.selected_priority_rank_9_plus
     } | Measure-Object -Sum).Sum)
+    $probeExpected = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_tasks_expected
+    } | Measure-Object -Sum).Sum)
+    $probeMaterialized = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_tasks_materialized
+    } | Measure-Object -Sum).Sum)
+    $probeDropped = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_tasks_dropped
+    } | Measure-Object -Sum).Sum)
+    $probeValidationErrors = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_task_validation_errors
+    } | Measure-Object -Sum).Sum)
+    $probeExecuted = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_tasks_executed
+    } | Measure-Object -Sum).Sum)
     $earliestWeighted = Get-WeightedRatioSum $Rows `
         "selected_at_earliest_priority_ratio" "selected_candidate_checks"
     $maxCandidates = [int64](($Rows | ForEach-Object {
@@ -195,6 +210,13 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
         candidates_per_node_max = $maxCandidates
         selected_priority_rank_max = $maxRank
         selected_priority_tie_size_max = $maxTieSize
+        same_cost_probe_tasks_expected = $probeExpected
+        same_cost_probe_tasks_materialized = $probeMaterialized
+        same_cost_probe_materialization_ratio = Round-Metric (
+            Divide-OrZero $probeMaterialized $probeExpected)
+        same_cost_probe_tasks_dropped = $probeDropped
+        same_cost_probe_task_validation_errors = $probeValidationErrors
+        same_cost_probe_tasks_executed = $probeExecuted
         overflow_nodes = $overflowNodes
         dropped_candidates = $droppedCandidates
     }
@@ -288,6 +310,10 @@ $report = @(
     "- Mean selected rank within earliest-priority tie: $($o.selected_priority_rank_mean)",
     "- Mean earliest-priority tie size: $($o.selected_priority_tie_size_mean)",
     "- Selected first-in-tie ratio: $([Math]::Round(100 * $o.selected_first_in_priority_tie_ratio, 2))%",
+    "- Same-cost probe tasks expected: $($o.same_cost_probe_tasks_expected)",
+    "- Same-cost probe tasks materialized: $($o.same_cost_probe_tasks_materialized)",
+    "- Same-cost probe task validation errors: $($o.same_cost_probe_task_validation_errors)",
+    "- Same-cost probe tasks executed: $($o.same_cost_probe_tasks_executed)",
     "- Candidate pool overflow nodes: $($o.overflow_nodes)",
     "- Dropped candidates: $($o.dropped_candidates)",
     "",

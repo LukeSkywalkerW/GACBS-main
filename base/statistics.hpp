@@ -102,6 +102,11 @@ struct GACBSConflictCandidateEnumeration {
   std::uint64_t selected_rank_bucket_2_to_4 = 0;
   std::uint64_t selected_rank_bucket_5_to_8 = 0;
   std::uint64_t selected_rank_bucket_9_plus = 0;
+  std::uint64_t same_cost_probe_tasks_expected = 0;
+  std::uint64_t same_cost_probe_tasks_materialized = 0;
+  std::uint64_t same_cost_probe_tasks_dropped = 0;
+  std::uint64_t same_cost_probe_task_validation_errors = 0;
+  std::uint64_t same_cost_probe_tasks_executed = 0;
   std::uint64_t candidate_count_bucket_2_to_4 = 0;
   std::uint64_t candidate_count_bucket_5_to_8 = 0;
   std::uint64_t candidate_count_bucket_9_to_16 = 0;
@@ -124,6 +129,10 @@ struct GACBSConflictCandidateSample {
   std::uint64_t candidates_after_selected_priority = 0;
   std::uint64_t selected_deterministic_rank = 0;
   std::uint64_t selected_priority_rank = 0;
+  std::uint64_t same_cost_probe_tasks_expected = 0;
+  std::uint64_t same_cost_probe_tasks_materialized = 0;
+  std::uint64_t same_cost_probe_tasks_dropped = 0;
+  std::uint64_t same_cost_probe_task_validation_errors = 0;
 };
 
 class Statistics {
@@ -381,7 +390,12 @@ class Statistics {
       std::uint64_t candidates_before_selected_priority,
       std::uint64_t candidates_at_selected_priority,
       std::uint64_t candidates_before_selected_key,
-      std::uint64_t candidates_after_selected_priority) {
+      std::uint64_t candidates_after_selected_priority,
+      std::uint64_t same_cost_probe_tasks_expected,
+      std::uint64_t same_cost_probe_tasks_materialized,
+      std::uint64_t same_cost_probe_tasks_dropped,
+      std::uint64_t same_cost_probe_task_validation_errors,
+      std::uint64_t same_cost_probe_tasks_executed) {
     GACBSConflictCandidateEnumeration& audit =
         gacbs_conflict_candidate_enumeration_;
     ++audit.enumeration_runs;
@@ -422,6 +436,16 @@ class Statistics {
         candidates_at_selected_priority;
     audit.candidates_after_selected_priority +=
         candidates_after_selected_priority;
+    audit.same_cost_probe_tasks_expected +=
+        same_cost_probe_tasks_expected;
+    audit.same_cost_probe_tasks_materialized +=
+        same_cost_probe_tasks_materialized;
+    audit.same_cost_probe_tasks_dropped +=
+        same_cost_probe_tasks_dropped;
+    audit.same_cost_probe_task_validation_errors +=
+        same_cost_probe_task_validation_errors;
+    audit.same_cost_probe_tasks_executed +=
+        same_cost_probe_tasks_executed;
     if (candidates_before_selected_priority == 0) {
       ++audit.selected_at_earliest_priority;
     }
@@ -478,7 +502,11 @@ class Statistics {
               candidates_before_selected_priority,
               candidates_at_selected_priority,
               candidates_after_selected_priority,
-              selected_deterministic_rank, selected_priority_rank});
+              selected_deterministic_rank, selected_priority_rank,
+              same_cost_probe_tasks_expected,
+              same_cost_probe_tasks_materialized,
+              same_cost_probe_tasks_dropped,
+              same_cost_probe_task_validation_errors});
     }
   }
 

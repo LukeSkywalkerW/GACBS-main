@@ -166,6 +166,16 @@ statistics use a deterministic key `(2*time + type, agent1, agent2)` rather
 than the raw storage slot. Diagnostics report the selected conflict's global
 rank, its rank inside the earliest-priority tie, and the size of that tie.
 
+The next shadow-PC stage materializes two GPU-resident
+`ConflictProbeTask` descriptors per retained candidate, one for each CBS
+branch. Each descriptor carries the parent constraint ranges, the inline
+vertex/edge constraint in the correct agent direction, and the current path
+cost as an admissible same-cost bound. A GPU validation pass checks these
+fields, but low-level probe execution is deliberately disabled for now.
+Diagnostics therefore require two materialized tasks per stored candidate,
+zero validation errors, and zero executed tasks. This stage still cannot
+classify conflicts as cardinal, semi-cardinal, or non-cardinal.
+
 ```powershell
 .\build\Release\main.exe `
   --input .\dataset_sample\movingai\cases\random-32-32-20\even\16-02.yaml `

@@ -283,6 +283,18 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << candidate_audit.selected_rank_bucket_5_to_8 << std::endl;
   out << "      rank_9_plus: "
       << candidate_audit.selected_rank_bucket_9_plus << std::endl;
+  out << "    same_cost_probe_execution_enabled: false" << std::endl;
+  out << "    same_cost_probe_tasks_expected: "
+      << candidate_audit.same_cost_probe_tasks_expected << std::endl;
+  out << "    same_cost_probe_tasks_materialized: "
+      << candidate_audit.same_cost_probe_tasks_materialized << std::endl;
+  out << "    same_cost_probe_tasks_dropped: "
+      << candidate_audit.same_cost_probe_tasks_dropped << std::endl;
+  out << "    same_cost_probe_task_validation_errors: "
+      << candidate_audit.same_cost_probe_task_validation_errors
+      << std::endl;
+  out << "    same_cost_probe_tasks_executed: "
+      << candidate_audit.same_cost_probe_tasks_executed << std::endl;
   out << "    candidate_count_buckets:" << std::endl;
   out << "      zero: " << candidate_audit.nodes_with_zero_candidates
       << std::endl;
@@ -333,6 +345,14 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
         << sample.selected_deterministic_rank << std::endl;
     out << "        selected_priority_rank: "
         << sample.selected_priority_rank << std::endl;
+    out << "        same_cost_probe_tasks_expected: "
+        << sample.same_cost_probe_tasks_expected << std::endl;
+    out << "        same_cost_probe_tasks_materialized: "
+        << sample.same_cost_probe_tasks_materialized << std::endl;
+    out << "        same_cost_probe_tasks_dropped: "
+        << sample.same_cost_probe_tasks_dropped << std::endl;
+    out << "        same_cost_probe_task_validation_errors: "
+        << sample.same_cost_probe_task_validation_errors << std::endl;
     out << "        overflow: " << (sample.overflow ? "true" : "false")
         << std::endl;
   }

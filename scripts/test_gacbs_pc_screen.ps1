@@ -76,6 +76,21 @@ $priorityTieNodes =
 $selectedPriorityRankMean =
     [double](Read-YamlScalar $screenDiagnostics `
         "selected_priority_rank_mean")
+$probeTasksExpected =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_tasks_expected")
+$probeTasksMaterialized =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_tasks_materialized")
+$probeTasksDropped =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_tasks_dropped")
+$probeValidationErrors =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_task_validation_errors")
+$probeTasksExecuted =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_tasks_executed")
 $overflowNodes =
     [int](Read-YamlScalar $screenDiagnostics "overflow_nodes")
 $corridorConstraints =
@@ -108,6 +123,19 @@ if ($earlierPriorityCandidates -ne 0 -or $earliestPriorityRatio -ne 1.0) {
 if ($priorityTieNodes -lt 1 -or $selectedPriorityRankMean -lt 1.0) {
     throw "Regression case did not expose deterministic priority-rank data"
 }
+if ($probeTasksExpected -ne 2 * $candidateCount) {
+    throw ("Expected two same-cost probe tasks per candidate: " +
+        "tasks=$probeTasksExpected candidates=$candidateCount")
+}
+if ($probeTasksMaterialized -ne $probeTasksExpected -or
+    $probeTasksDropped -ne 0 -or $probeValidationErrors -ne 0) {
+    throw ("Probe task materialization failed: expected=$probeTasksExpected " +
+        "materialized=$probeTasksMaterialized dropped=$probeTasksDropped " +
+        "validation_errors=$probeValidationErrors")
+}
+if ($probeTasksExecuted -ne 0) {
+    throw "Shadow probe tasks unexpectedly changed from audit-only mode"
+}
 if ($overflowNodes -ne 0) {
     throw "Regression case unexpectedly overflowed the candidate pool"
 }
@@ -123,3 +151,5 @@ Write-Host "  multi-candidate nodes: $multipleCandidateNodes"
 Write-Host "  selected conflict coverage: $selectedPresent/$selectedChecks"
 Write-Host "  earliest-priority tie nodes: $priorityTieNodes"
 Write-Host "  mean selected rank within earliest tie: $selectedPriorityRankMean"
+Write-Host "  probe tasks materialized: $probeTasksMaterialized"
+Write-Host "  probe task validation errors: $probeValidationErrors"
