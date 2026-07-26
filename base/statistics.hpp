@@ -86,6 +86,22 @@ struct GACBSConflictCandidateEnumeration {
   std::uint64_t dropped_candidates = 0;
   std::uint64_t selected_candidate_checks = 0;
   std::uint64_t selected_candidate_present = 0;
+  std::uint64_t candidates_before_selected_priority = 0;
+  std::uint64_t candidates_at_selected_priority = 0;
+  std::uint64_t candidates_after_selected_priority = 0;
+  std::uint64_t selected_at_earliest_priority = 0;
+  std::uint64_t nodes_with_selected_priority_ties = 0;
+  std::uint64_t selected_first_in_priority_tie = 0;
+  std::uint64_t selected_deterministic_rank_sum = 0;
+  std::uint64_t selected_deterministic_rank_max = 0;
+  std::uint64_t selected_priority_rank_sum = 0;
+  std::uint64_t selected_priority_rank_max = 0;
+  std::uint64_t selected_priority_tie_size_sum = 0;
+  std::uint64_t selected_priority_tie_size_max = 0;
+  std::uint64_t selected_rank_bucket_1 = 0;
+  std::uint64_t selected_rank_bucket_2_to_4 = 0;
+  std::uint64_t selected_rank_bucket_5_to_8 = 0;
+  std::uint64_t selected_rank_bucket_9_plus = 0;
   std::uint64_t candidate_count_bucket_2_to_4 = 0;
   std::uint64_t candidate_count_bucket_5_to_8 = 0;
   std::uint64_t candidate_count_bucket_9_to_16 = 0;
@@ -102,6 +118,12 @@ struct GACBSConflictCandidateSample {
   std::uint64_t edge_count = 0;
   bool selected_candidate_present = false;
   bool overflow = false;
+  int selected_storage_index = -1;
+  std::uint64_t candidates_before_selected_priority = 0;
+  std::uint64_t candidates_at_selected_priority = 0;
+  std::uint64_t candidates_after_selected_priority = 0;
+  std::uint64_t selected_deterministic_rank = 0;
+  std::uint64_t selected_priority_rank = 0;
 };
 
 class Statistics {
@@ -354,7 +376,12 @@ class Statistics {
       int high_level_node_id, int selected_conflict_time,
       bool selected_is_vertex_conflict, std::uint64_t candidate_count,
       std::uint64_t stored_count, std::uint64_t vertex_count,
-      std::uint64_t edge_count, bool selected_candidate_present) {
+      std::uint64_t edge_count, bool selected_candidate_present,
+      int selected_storage_index,
+      std::uint64_t candidates_before_selected_priority,
+      std::uint64_t candidates_at_selected_priority,
+      std::uint64_t candidates_before_selected_key,
+      std::uint64_t candidates_after_selected_priority) {
     GACBSConflictCandidateEnumeration& audit =
         gacbs_conflict_candidate_enumeration_;
     ++audit.enumeration_runs;
@@ -389,6 +416,55 @@ class Statistics {
     if (selected_candidate_present) {
       ++audit.selected_candidate_present;
     }
+    audit.candidates_before_selected_priority +=
+        candidates_before_selected_priority;
+    audit.candidates_at_selected_priority +=
+        candidates_at_selected_priority;
+    audit.candidates_after_selected_priority +=
+        candidates_after_selected_priority;
+    if (candidates_before_selected_priority == 0) {
+      ++audit.selected_at_earliest_priority;
+    }
+    if (candidates_at_selected_priority > 1) {
+      ++audit.nodes_with_selected_priority_ties;
+    }
+
+    std::uint64_t selected_deterministic_rank = 0;
+    std::uint64_t selected_priority_rank = 0;
+    if (selected_candidate_present) {
+      selected_deterministic_rank =
+          candidates_before_selected_priority +
+          candidates_before_selected_key + 1;
+      selected_priority_rank = candidates_before_selected_key + 1;
+      audit.selected_deterministic_rank_sum +=
+          selected_deterministic_rank;
+      audit.selected_priority_rank_sum += selected_priority_rank;
+      audit.selected_priority_tie_size_sum +=
+          candidates_at_selected_priority;
+      if (selected_deterministic_rank >
+          audit.selected_deterministic_rank_max) {
+        audit.selected_deterministic_rank_max =
+            selected_deterministic_rank;
+      }
+      if (selected_priority_rank > audit.selected_priority_rank_max) {
+        audit.selected_priority_rank_max = selected_priority_rank;
+      }
+      if (candidates_at_selected_priority >
+          audit.selected_priority_tie_size_max) {
+        audit.selected_priority_tie_size_max =
+            candidates_at_selected_priority;
+      }
+      if (selected_priority_rank == 1) {
+        ++audit.selected_first_in_priority_tie;
+        ++audit.selected_rank_bucket_1;
+      } else if (selected_priority_rank <= 4) {
+        ++audit.selected_rank_bucket_2_to_4;
+      } else if (selected_priority_rank <= 8) {
+        ++audit.selected_rank_bucket_5_to_8;
+      } else {
+        ++audit.selected_rank_bucket_9_plus;
+      }
+    }
 
     constexpr std::size_t kMaxConflictCandidateSamples = 128;
     if (gacbs_conflict_candidate_samples_.size() <
@@ -398,7 +474,11 @@ class Statistics {
               high_level_node_id, selected_conflict_time,
               selected_is_vertex_conflict, candidate_count, stored_count,
               vertex_count, edge_count, selected_candidate_present,
-              overflow});
+              overflow, selected_storage_index,
+              candidates_before_selected_priority,
+              candidates_at_selected_priority,
+              candidates_after_selected_priority,
+              selected_deterministic_rank, selected_priority_rank});
     }
   }
 

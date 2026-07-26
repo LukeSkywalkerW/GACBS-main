@@ -64,6 +64,18 @@ $selectedChecks =
     [int](Read-YamlScalar $screenDiagnostics "selected_candidate_checks")
 $selectedPresent =
     [int](Read-YamlScalar $screenDiagnostics "selected_candidate_present")
+$earlierPriorityCandidates =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "candidates_before_selected_priority")
+$earliestPriorityRatio =
+    [double](Read-YamlScalar $screenDiagnostics `
+        "selected_at_earliest_priority_ratio")
+$priorityTieNodes =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "nodes_with_selected_priority_ties")
+$selectedPriorityRankMean =
+    [double](Read-YamlScalar $screenDiagnostics `
+        "selected_priority_rank_mean")
 $overflowNodes =
     [int](Read-YamlScalar $screenDiagnostics "overflow_nodes")
 $corridorConstraints =
@@ -89,6 +101,13 @@ if ($selectedChecks -ne $selectedPresent) {
     throw ("Selected conflict coverage failed: checks=$selectedChecks " +
         "present=$selectedPresent")
 }
+if ($earlierPriorityCandidates -ne 0 -or $earliestPriorityRatio -ne 1.0) {
+    throw ("Original GACBS selected a non-earliest conflict: " +
+        "earlier=$earlierPriorityCandidates ratio=$earliestPriorityRatio")
+}
+if ($priorityTieNodes -lt 1 -or $selectedPriorityRankMean -lt 1.0) {
+    throw "Regression case did not expose deterministic priority-rank data"
+}
 if ($overflowNodes -ne 0) {
     throw "Regression case unexpectedly overflowed the candidate pool"
 }
@@ -102,3 +121,5 @@ Write-Host "  enumeration runs: $enumerationRuns"
 Write-Host "  candidates: $candidateCount"
 Write-Host "  multi-candidate nodes: $multipleCandidateNodes"
 Write-Host "  selected conflict coverage: $selectedPresent/$selectedChecks"
+Write-Host "  earliest-priority tie nodes: $priorityTieNodes"
+Write-Host "  mean selected rank within earliest tie: $selectedPriorityRankMean"

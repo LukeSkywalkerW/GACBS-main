@@ -177,6 +177,46 @@ foreach ($instance in $instances) {
                 $diagnosticsPath "selected_candidate_present"
             selected_candidate_coverage = Get-DiagnosticValue `
                 $diagnosticsPath "selected_candidate_coverage"
+            candidates_before_selected_priority = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_before_selected_priority"
+            candidates_at_selected_priority = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_at_selected_priority"
+            candidates_after_selected_priority = Get-DiagnosticValue `
+                $diagnosticsPath "candidates_after_selected_priority"
+            selected_at_earliest_priority_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "selected_at_earliest_priority_ratio"
+            selected_priority_tie_nodes = Get-DiagnosticValue `
+                $diagnosticsPath "nodes_with_selected_priority_ties"
+            selected_deterministic_rank_mean = Get-DiagnosticValue `
+                $diagnosticsPath "selected_deterministic_rank_mean"
+            selected_deterministic_rank_sum = Get-DiagnosticValue `
+                $diagnosticsPath "selected_deterministic_rank_sum"
+            selected_deterministic_rank_max = Get-DiagnosticValue `
+                $diagnosticsPath "selected_deterministic_rank_max"
+            selected_priority_rank_mean = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_rank_mean"
+            selected_priority_rank_sum = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_rank_sum"
+            selected_priority_rank_max = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_rank_max"
+            selected_priority_tie_size_mean = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_tie_size_mean"
+            selected_priority_tie_size_sum = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_tie_size_sum"
+            selected_priority_tie_size_max = Get-DiagnosticValue `
+                $diagnosticsPath "selected_priority_tie_size_max"
+            selected_first_in_priority_tie = Get-DiagnosticValue `
+                $diagnosticsPath "selected_first_in_priority_tie"
+            selected_first_in_priority_tie_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "selected_first_in_priority_tie_ratio"
+            selected_priority_rank_1 = Get-DiagnosticValue `
+                $diagnosticsPath "rank_1"
+            selected_priority_rank_2_to_4 = Get-DiagnosticValue `
+                $diagnosticsPath "rank_2_to_4"
+            selected_priority_rank_5_to_8 = Get-DiagnosticValue `
+                $diagnosticsPath "rank_5_to_8"
+            selected_priority_rank_9_plus = Get-DiagnosticValue `
+                $diagnosticsPath "rank_9_plus"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

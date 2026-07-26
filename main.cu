@@ -177,6 +177,36 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
           ? 0.0
           : static_cast<double>(candidate_audit.selected_candidate_present) /
                 candidate_audit.selected_candidate_checks;
+  const double selected_at_earliest_priority_ratio =
+      candidate_audit.selected_candidate_checks == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.selected_at_earliest_priority) /
+                candidate_audit.selected_candidate_checks;
+  const double selected_deterministic_rank_mean =
+      candidate_audit.selected_candidate_present == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.selected_deterministic_rank_sum) /
+                candidate_audit.selected_candidate_present;
+  const double selected_priority_rank_mean =
+      candidate_audit.selected_candidate_present == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.selected_priority_rank_sum) /
+                candidate_audit.selected_candidate_present;
+  const double selected_priority_tie_size_mean =
+      candidate_audit.selected_candidate_present == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.selected_priority_tie_size_sum) /
+                candidate_audit.selected_candidate_present;
+  const double selected_first_in_priority_tie_ratio =
+      candidate_audit.selected_candidate_present == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.selected_first_in_priority_tie) /
+                candidate_audit.selected_candidate_present;
   out << "  conflict_candidate_enumeration:" << std::endl;
   out << "    enabled: "
       << (candidate_audit.enabled ? "true" : "false") << std::endl;
@@ -210,6 +240,49 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << candidate_audit.selected_candidate_present << std::endl;
   out << "    selected_candidate_coverage: "
       << selected_candidate_coverage << std::endl;
+  out << "    candidates_before_selected_priority: "
+      << candidate_audit.candidates_before_selected_priority << std::endl;
+  out << "    candidates_at_selected_priority: "
+      << candidate_audit.candidates_at_selected_priority << std::endl;
+  out << "    candidates_after_selected_priority: "
+      << candidate_audit.candidates_after_selected_priority << std::endl;
+  out << "    selected_at_earliest_priority: "
+      << candidate_audit.selected_at_earliest_priority << std::endl;
+  out << "    selected_at_earliest_priority_ratio: "
+      << selected_at_earliest_priority_ratio << std::endl;
+  out << "    nodes_with_selected_priority_ties: "
+      << candidate_audit.nodes_with_selected_priority_ties << std::endl;
+  out << "    selected_deterministic_rank_mean: "
+      << selected_deterministic_rank_mean << std::endl;
+  out << "    selected_deterministic_rank_sum: "
+      << candidate_audit.selected_deterministic_rank_sum << std::endl;
+  out << "    selected_deterministic_rank_max: "
+      << candidate_audit.selected_deterministic_rank_max << std::endl;
+  out << "    selected_priority_rank_mean: "
+      << selected_priority_rank_mean << std::endl;
+  out << "    selected_priority_rank_sum: "
+      << candidate_audit.selected_priority_rank_sum << std::endl;
+  out << "    selected_priority_rank_max: "
+      << candidate_audit.selected_priority_rank_max << std::endl;
+  out << "    selected_priority_tie_size_mean: "
+      << selected_priority_tie_size_mean << std::endl;
+  out << "    selected_priority_tie_size_sum: "
+      << candidate_audit.selected_priority_tie_size_sum << std::endl;
+  out << "    selected_priority_tie_size_max: "
+      << candidate_audit.selected_priority_tie_size_max << std::endl;
+  out << "    selected_first_in_priority_tie: "
+      << candidate_audit.selected_first_in_priority_tie << std::endl;
+  out << "    selected_first_in_priority_tie_ratio: "
+      << selected_first_in_priority_tie_ratio << std::endl;
+  out << "    selected_priority_rank_buckets:" << std::endl;
+  out << "      rank_1: " << candidate_audit.selected_rank_bucket_1
+      << std::endl;
+  out << "      rank_2_to_4: "
+      << candidate_audit.selected_rank_bucket_2_to_4 << std::endl;
+  out << "      rank_5_to_8: "
+      << candidate_audit.selected_rank_bucket_5_to_8 << std::endl;
+  out << "      rank_9_plus: "
+      << candidate_audit.selected_rank_bucket_9_plus << std::endl;
   out << "    candidate_count_buckets:" << std::endl;
   out << "      zero: " << candidate_audit.nodes_with_zero_candidates
       << std::endl;
@@ -248,6 +321,18 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
     out << "        selected_candidate_present: "
         << (sample.selected_candidate_present ? "true" : "false")
         << std::endl;
+    out << "        selected_storage_index: "
+        << sample.selected_storage_index << std::endl;
+    out << "        candidates_before_selected_priority: "
+        << sample.candidates_before_selected_priority << std::endl;
+    out << "        candidates_at_selected_priority: "
+        << sample.candidates_at_selected_priority << std::endl;
+    out << "        candidates_after_selected_priority: "
+        << sample.candidates_after_selected_priority << std::endl;
+    out << "        selected_deterministic_rank: "
+        << sample.selected_deterministic_rank << std::endl;
+    out << "        selected_priority_rank: "
+        << sample.selected_priority_rank << std::endl;
     out << "        overflow: " << (sample.overflow ? "true" : "false")
         << std::endl;
   }

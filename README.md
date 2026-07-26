@@ -161,6 +161,10 @@ split input. The `conflict_candidate_enumeration` diagnostics section reports
 candidate totals and type counts, per-node count buckets, overflow, and the
 fraction of original selected conflicts recovered by enumeration. A
 `selected_candidate_coverage` of `1` is the key consistency check.
+Because atomic append order is scheduling-dependent, scientific position
+statistics use a deterministic key `(2*time + type, agent1, agent2)` rather
+than the raw storage slot. Diagnostics report the selected conflict's global
+rank, its rank inside the earliest-priority tie, and the size of that tie.
 
 ```powershell
 .\build\Release\main.exe `

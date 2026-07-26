@@ -32,15 +32,25 @@ struct ConflictCandidatePool {
   unsigned int vertex_count;
   unsigned int edge_count;
   int selected_candidate_present;
+  unsigned int selected_storage_index;
+  unsigned int candidates_before_selected_priority;
+  unsigned int candidates_at_selected_priority;
+  unsigned int candidates_before_selected_key;
+  unsigned int candidates_after_selected_priority;
 
   __device__ void Reset() {
     total_count = 0;
     vertex_count = 0;
     edge_count = 0;
     selected_candidate_present = 0;
+    selected_storage_index = 0xFFFFFFFFu;
+    candidates_before_selected_priority = 0;
+    candidates_at_selected_priority = 0;
+    candidates_before_selected_key = 0;
+    candidates_after_selected_priority = 0;
   }
 
-  __device__ void Add(const ConflictCandidate& candidate) {
+  __device__ unsigned int Add(const ConflictCandidate& candidate) {
     const unsigned int index = atomicAdd(&total_count, 1u);
     if (candidate.type == ConflictCandidateType::kVertex) {
       atomicAdd(&vertex_count, 1u);
@@ -50,6 +60,7 @@ struct ConflictCandidatePool {
     if (index < static_cast<unsigned int>(capacity)) {
       candidates[index] = candidate;
     }
+    return index;
   }
 };
 

@@ -2358,6 +2358,38 @@ __device__ bool MatchesSelectedConflict(
          candidate.y2 == data->conflict[4];
 }
 
+__device__ void RecordCandidatePosition(
+    const ConflictCandidate& candidate, unsigned int storage_index,
+    GPUCBSData *data, ConflictCandidatePool *pool) {
+  const int candidate_priority =
+      candidate.time * 2 +
+      (candidate.type == ConflictCandidateType::kEdge ? 1 : 0);
+  const int selected_priority =
+      data->conflict[2] * 2 +
+      (data->conflict_state == ConflictState::kEdgeConflict ? 1 : 0);
+  if (candidate_priority < selected_priority) {
+    atomicAdd(&pool->candidates_before_selected_priority, 1u);
+    return;
+  }
+  if (candidate_priority > selected_priority) {
+    atomicAdd(&pool->candidates_after_selected_priority, 1u);
+    return;
+  }
+
+  atomicAdd(&pool->candidates_at_selected_priority, 1u);
+  const int selected_agent1 = min(data->conflict[0], data->conflict[1]);
+  const int selected_agent2 = max(data->conflict[0], data->conflict[1]);
+  if (candidate.agent1 < selected_agent1 ||
+      (candidate.agent1 == selected_agent1 &&
+       candidate.agent2 < selected_agent2)) {
+    atomicAdd(&pool->candidates_before_selected_key, 1u);
+  }
+  if (MatchesSelectedConflict(candidate, data)) {
+    atomicExch(&pool->selected_candidate_present, 1);
+    atomicMin(&pool->selected_storage_index, storage_index);
+  }
+}
+
 // Enumerates every unordered agent-pair/time conflict into a separate GPU
 // buffer. It deliberately reads, but never writes, the selected conflict or
 // any CBS search structure.
@@ -2390,10 +2422,8 @@ __global__ void EnumerateConflictCandidates(
     const ConflictCandidate candidate{
         agent1, agent2, time, first_x, first_y, -1, -1,
         ConflictCandidateType::kVertex};
-    pool->Add(candidate);
-    if (MatchesSelectedConflict(candidate, data)) {
-      atomicExch(&pool->selected_candidate_present, 1);
-    }
+    const unsigned int storage_index = pool->Add(candidate);
+    RecordCandidatePosition(candidate, storage_index, data, pool);
     return;
   }
 
@@ -2410,10 +2440,8 @@ __global__ void EnumerateConflictCandidates(
     const ConflictCandidate candidate{
         agent1, agent2, time, first_x, first_y, first_next_x, first_next_y,
         ConflictCandidateType::kEdge};
-    pool->Add(candidate);
-    if (MatchesSelectedConflict(candidate, data)) {
-      atomicExch(&pool->selected_candidate_present, 1);
-    }
+    const unsigned int storage_index = pool->Add(candidate);
+    RecordCandidatePosition(candidate, storage_index, data, pool);
   }
 }
 
@@ -2545,6 +2573,11 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     cpu_conflict_candidate_pool.vertex_count = 0;
     cpu_conflict_candidate_pool.edge_count = 0;
     cpu_conflict_candidate_pool.selected_candidate_present = 0;
+    cpu_conflict_candidate_pool.selected_storage_index = 0xFFFFFFFFu;
+    cpu_conflict_candidate_pool.candidates_before_selected_priority = 0;
+    cpu_conflict_candidate_pool.candidates_at_selected_priority = 0;
+    cpu_conflict_candidate_pool.candidates_before_selected_key = 0;
+    cpu_conflict_candidate_pool.candidates_after_selected_priority = 0;
     CHECK(cudaMalloc(&gpu_conflict_candidate_pool,
                      sizeof(ConflictCandidatePool)));
     CHECK(cudaMemcpy(gpu_conflict_candidate_pool,
@@ -2666,12 +2699,25 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               cpu_conflict_candidate_pool.total_count;
           const std::uint64_t stored_count = std::min<std::uint64_t>(
               candidate_count, kConflictCandidatePoolCapacity);
+          const int selected_storage_index =
+              cpu_conflict_candidate_pool.selected_storage_index ==
+                      0xFFFFFFFFu
+                  ? -1
+                  : static_cast<int>(
+                        cpu_conflict_candidate_pool.selected_storage_index);
           Statistics::GetInstance().AddGACBSConflictCandidateEnumeration(
               cpu_current_hl_node_id, cpu_first_conflict_time / 2,
               cpu_first_conflict_time % 2 == 0, candidate_count,
               stored_count, cpu_conflict_candidate_pool.vertex_count,
               cpu_conflict_candidate_pool.edge_count,
-              cpu_conflict_candidate_pool.selected_candidate_present != 0);
+              cpu_conflict_candidate_pool.selected_candidate_present != 0,
+              selected_storage_index,
+              cpu_conflict_candidate_pool
+                  .candidates_before_selected_priority,
+              cpu_conflict_candidate_pool.candidates_at_selected_priority,
+              cpu_conflict_candidate_pool.candidates_before_selected_key,
+              cpu_conflict_candidate_pool
+                  .candidates_after_selected_priority);
         }
         bool corridor_conflict_accepted = false;
         if (enable_corridor_reasoning_) {
