@@ -16,6 +16,7 @@
 #include "alg/gpu_cbs/agent_constraint_range_pool.cuh"
 #include "alg/gpu_cbs/vertex_constraints_pool.cuh"
 #include "alg/gpu_cbs/edge_constraints_pool.cuh"
+#include "alg/gpu_cbs/corridor_constraints_pool.cuh"
 #include "alg/gpu_cbs/corridor_topology.cuh"
 #include "alg/gpu_cbs/ll_expand_list.cuh"
 #include "curand_kernel.h"
@@ -46,6 +47,7 @@ struct GPUCBSData {
   AgentConstraintRangePool *agent_constraint_range_pool;
   VertexConstraintsPool *vertex_constraints_pool;
   EdgeConstraintsPool *edge_constraints_pool;
+  CorridorConstraintsPool *corridor_constraints_pool;
   
   LLHeapSet *ll_heap_set;
   LLNodePool *ll_node_pool;

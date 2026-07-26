@@ -38,6 +38,7 @@ __device__ inline HLStateFingerprint GetHLStateFingerprint(
   const int agent_count = node.agent_constraint_range.Length();
   const int *vertex_constraints = data->vertex_constraints_pool->data();
   const int *edge_constraints = data->edge_constraints_pool->data();
+  const int *corridor_constraints = data->corridor_constraints_pool->data();
 
   unsigned long long primary = 1469598103934665603ULL;
   unsigned long long secondary = 7809847782465536322ULL;
@@ -49,6 +50,7 @@ __device__ inline HLStateFingerprint GetHLStateFingerprint(
         node.agent_constraint_range.l + agent_id);
     const int vertex_count = ranges.vc.Length();
     const int edge_count = ranges.ec.Length();
+    const int corridor_count = ranges.cc.Length();
 
     AddHLStateHashValue(&primary, &secondary, agent_id);
     AddHLStateHashValue(&primary, &secondary, vertex_count);
@@ -68,7 +70,21 @@ __device__ inline HLStateFingerprint GetHLStateFingerprint(
       AddHLStateHashValue(&primary, &secondary, edge_constraints[base + 3]);
       AddHLStateHashValue(&primary, &secondary, edge_constraints[base + 4]);
     }
-    constraint_atom_count += vertex_count + edge_count;
+
+    AddHLStateHashValue(&primary, &secondary, corridor_count);
+    for (int i = 0; i < corridor_count; ++i) {
+      const int base = (ranges.cc.l + i) * 5;
+      AddHLStateHashValue(&primary, &secondary, corridor_constraints[base]);
+      AddHLStateHashValue(&primary, &secondary,
+                          corridor_constraints[base + 1]);
+      AddHLStateHashValue(&primary, &secondary,
+                          corridor_constraints[base + 2]);
+      AddHLStateHashValue(&primary, &secondary,
+                          corridor_constraints[base + 3]);
+      AddHLStateHashValue(&primary, &secondary,
+                          corridor_constraints[base + 4]);
+    }
+    constraint_atom_count += vertex_count + edge_count + corridor_count;
   }
 
   return HLStateFingerprint{primary, secondary, constraint_atom_count};
@@ -84,6 +100,7 @@ __device__ inline bool SameHLConstraintState(GPUCBSData *data,
 
   const int *vertex_constraints = data->vertex_constraints_pool->data();
   const int *edge_constraints = data->edge_constraints_pool->data();
+  const int *corridor_constraints = data->corridor_constraints_pool->data();
   for (int agent_id = 0; agent_id < agent_count; ++agent_id) {
     const ConstraintRange lhs_ranges =
         data->agent_constraint_range_pool->GetData(
@@ -95,8 +112,11 @@ __device__ inline bool SameHLConstraintState(GPUCBSData *data,
     const int rhs_vertex_count = rhs_ranges.vc.Length();
     const int lhs_edge_count = lhs_ranges.ec.Length();
     const int rhs_edge_count = rhs_ranges.ec.Length();
+    const int lhs_corridor_count = lhs_ranges.cc.Length();
+    const int rhs_corridor_count = rhs_ranges.cc.Length();
     if (lhs_vertex_count != rhs_vertex_count ||
-        lhs_edge_count != rhs_edge_count) {
+        lhs_edge_count != rhs_edge_count ||
+        lhs_corridor_count != rhs_corridor_count) {
       return false;
     }
 
@@ -116,6 +136,16 @@ __device__ inline bool SameHLConstraintState(GPUCBSData *data,
       for (int field = 0; field < 5; ++field) {
         if (edge_constraints[lhs_base + field] !=
             edge_constraints[rhs_base + field]) {
+          return false;
+        }
+      }
+    }
+    for (int i = 0; i < lhs_corridor_count; ++i) {
+      const int lhs_base = (lhs_ranges.cc.l + i) * 5;
+      const int rhs_base = (rhs_ranges.cc.l + i) * 5;
+      for (int field = 0; field < 5; ++field) {
+        if (corridor_constraints[lhs_base + field] !=
+            corridor_constraints[rhs_base + field]) {
           return false;
         }
       }

@@ -92,6 +92,8 @@ class Statistics {
     agent_path_pool_size_ = 0;
     vertex_constraint_pool_size_ = 0;
     edge_constraint_pool_size_ = 0;
+    corridor_constraint_pool_size_ = 0;
+    corridor_constraint_self_test_passed_ = false;
 
     high_level_state_audit_time_ = 0;
     high_level_state_audit_total_node_count_ = 0;
@@ -178,7 +180,8 @@ class Statistics {
                                  int agent_constraint_range_pool_size,
                                  int agent_path_pool_size,
                                  int vertex_constraint_pool_size,
-                                 int edge_constraint_pool_size) {
+                                 int edge_constraint_pool_size,
+                                 int corridor_constraint_pool_size) {
     high_level_node_pool_size_ =
         high_level_node_pool_size < 0 ? 0 :
         static_cast<std::uint64_t>(high_level_node_pool_size);
@@ -191,6 +194,9 @@ class Statistics {
         static_cast<std::uint64_t>(vertex_constraint_pool_size);
     edge_constraint_pool_size_ = edge_constraint_pool_size < 0 ? 0 :
         static_cast<std::uint64_t>(edge_constraint_pool_size);
+    corridor_constraint_pool_size_ =
+        corridor_constraint_pool_size < 0 ? 0 :
+        static_cast<std::uint64_t>(corridor_constraint_pool_size);
   }
   void SetHighLevelStateAudit(
       double audit_time_seconds, std::uint64_t total_node_count,
@@ -240,6 +246,9 @@ class Statistics {
         static_cast<std::uint64_t>(interior_cell_count);
     gacbs_corridor_topology_stats_.max_length =
         max_length < 0 ? 0 : static_cast<std::uint64_t>(max_length);
+  }
+  void SetGACBSCorridorConstraintSelfTestPassed(bool passed) {
+    corridor_constraint_self_test_passed_ = passed;
   }
   void SetHighLevelConflictImpactAudit(
       const HighLevelConflictImpactAudit& audit) {
@@ -330,6 +339,12 @@ class Statistics {
   }
   std::uint64_t edge_constraint_pool_size() const {
     return edge_constraint_pool_size_;
+  }
+  std::uint64_t corridor_constraint_pool_size() const {
+    return corridor_constraint_pool_size_;
+  }
+  bool corridor_constraint_self_test_passed() const {
+    return corridor_constraint_self_test_passed_;
   }
   double high_level_state_audit_time() const {
     return high_level_state_audit_time_;
@@ -425,6 +440,8 @@ class Statistics {
   std::uint64_t agent_path_pool_size_;
   std::uint64_t vertex_constraint_pool_size_;
   std::uint64_t edge_constraint_pool_size_;
+  std::uint64_t corridor_constraint_pool_size_;
+  bool corridor_constraint_self_test_passed_;
 
   double high_level_state_audit_time_;
   std::uint64_t high_level_state_audit_total_node_count_;

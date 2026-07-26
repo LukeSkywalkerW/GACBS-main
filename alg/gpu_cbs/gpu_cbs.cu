@@ -23,6 +23,7 @@ struct GACBSResourceUsage {
   int agent_path_pool_size;
   int vertex_constraint_pool_size;
   int edge_constraint_pool_size;
+  int corridor_constraint_pool_size;
 };
 
 // Written by PushHLHeap after one child has completed its already-scheduled
@@ -49,6 +50,35 @@ __global__ void SnapshotGACBSResourceUsage(GPUCBSData *data,
   usage->agent_path_pool_size = data->agent_path_pool->GetSize();
   usage->vertex_constraint_pool_size = data->vertex_constraints_pool->size();
   usage->edge_constraint_pool_size = data->edge_constraints_pool->size();
+  usage->corridor_constraint_pool_size =
+      data->corridor_constraints_pool->size();
+}
+
+__global__ void TestCorridorConstraintPrimitive(GPUCBSData *data,
+                                                bool *passed) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  CorridorConstraintsPool *pool = data->corridor_constraints_pool;
+  pool->SetSize(2);
+  pool->SetData(0, 3, 1, 2, 5, 8);
+  pool->SetData(1, 4, 1, 2, 10, 12);
+  const bool restriction_checks =
+      !pool->IsRestricted(0, 1, 4, 1, 2) &&
+      pool->IsRestricted(0, 1, 5, 1, 2) &&
+      pool->IsRestricted(0, 1, 8, 1, 2) &&
+      !pool->IsRestricted(0, 1, 9, 1, 2) &&
+      pool->IsRestricted(0, 1, 10, 1, 2) &&
+      pool->IsRestricted(0, 1, 12, 1, 2) &&
+      !pool->IsRestricted(0, 1, 13, 1, 2) &&
+      !pool->IsRestricted(0, 1, 6, 2, 1);
+  const bool stop_checks =
+      pool->IsStopRestricted(0, 1, 7, 1, 2) &&
+      pool->IsStopRestricted(0, 1, 9, 1, 2) &&
+      !pool->IsStopRestricted(0, 1, 13, 1, 2);
+  const bool insertion_checks =
+      pool->FindLargeID(0, 1, 3, 1, 2, 5, 8) == -2 &&
+      pool->FindLargeID(0, 1, 9, 1, 2, 9, 9) == 1;
+  *passed = restriction_checks && stop_checks && insertion_checks;
+  pool->SetSize(0);
 }
 
 namespace {
@@ -434,6 +464,7 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   int ll_heap_size = 2e9/(grid_dim*block_dim);
   int ll_node_pool_size = 2e8/(grid_dim);
   int average_constraint_size = 20;
+  int average_corridor_constraint_size = 4;
   int ll_hash_fun_num = 3;
   int ll_hash_num = 1003001;
 
@@ -471,6 +502,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
        average_constraint_size * hl_max_node_num);
   NEW1(EdgeConstraintsPool, cpu_data, edge_constraints_pool,
        average_constraint_size * hl_max_node_num);
+  NEW1(CorridorConstraintsPool, cpu_data, corridor_constraints_pool,
+       average_corridor_constraint_size * hl_max_node_num);
 
   NEW3(LLHeapSet, cpu_data, ll_heap_set, grid_dim, block_dim, ll_heap_size);
   NEW2(LLNodePool, cpu_data, ll_node_pool, grid_dim, ll_node_pool_size);
@@ -484,6 +517,20 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
                                              cpu_data.curand_states);
 
   NEW_GPU_CBS_DATA(GPUCBSData, gpu_data, cpu_data);
+
+  if (collect_diagnostics_) {
+    bool corridor_constraint_self_test_passed = false;
+    bool *gpu_corridor_constraint_self_test_passed;
+    CHECK(cudaMalloc(&gpu_corridor_constraint_self_test_passed, sizeof(bool)));
+    TestCorridorConstraintPrimitive<<<1, 1>>>(
+        gpu_data, gpu_corridor_constraint_self_test_passed);
+    CHECK(cudaMemcpy(&corridor_constraint_self_test_passed,
+                     gpu_corridor_constraint_self_test_passed, sizeof(bool),
+                     cudaMemcpyDeviceToHost));
+    CHECK(cudaFree(gpu_corridor_constraint_self_test_passed));
+    Statistics::GetInstance().SetGACBSCorridorConstraintSelfTestPassed(
+        corridor_constraint_self_test_passed);
+  }
 
   bool res = CoreSearch(agents, solution, gpu_data);
 
@@ -500,7 +547,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
         cpu_resource_usage.agent_constraint_range_pool_size,
         cpu_resource_usage.agent_path_pool_size,
         cpu_resource_usage.vertex_constraint_pool_size,
-        cpu_resource_usage.edge_constraint_pool_size);
+        cpu_resource_usage.edge_constraint_pool_size,
+        cpu_resource_usage.corridor_constraint_pool_size);
     AuditExactHLConstraintStates(
         gpu_data, cpu_resource_usage.high_level_node_pool_size);
     CHECK(cudaFree(gpu_resource_usage));
@@ -520,6 +568,7 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   cudaFree(cpu_data.agent_constraint_range_pool);
   cudaFree(cpu_data.vertex_constraints_pool);
   cudaFree(cpu_data.edge_constraints_pool);
+  cudaFree(cpu_data.corridor_constraints_pool);
   cudaFree(cpu_data.ll_heap_set);
   cudaFree(cpu_data.ll_node_pool);
   cudaFree(cpu_data.ll_hash_set);
@@ -743,9 +792,11 @@ __device__ void Expand(int current_node_id, int goal_node_cost,
   auto *env = data->env;
   auto *vc_pool = data->vertex_constraints_pool;
   auto *ec_pool = data->edge_constraints_pool;
+  auto *cc_pool = data->corridor_constraints_pool;
   auto *agent_list = data->agent_list;
   const Range &vc_range = task.vc_range;
   const Range &ec_range = task.ec_range;
+  const Range &cc_range = task.cc_range;
   int goal_x = agent_list->goal_x(task.agent_id);
   int goal_y = agent_list->goal_y(task.agent_id);
 
@@ -763,6 +814,10 @@ __device__ void Expand(int current_node_id, int goal_node_cost,
       if (ec_pool->IsEcRestricted(ec_range.l, ec_range.r, current_node.t,
                                   current_node.x, current_node.y, next_x,
                                   next_y)) {
+        continue;
+      }
+      if (cc_pool->IsRestricted(cc_range.l, cc_range.r, next_t, next_x,
+                                next_y)) {
         continue;
       }
       int f = next_t + (std::abs(goal_x - next_x) + std::abs(goal_y - next_y));
@@ -784,10 +839,14 @@ __device__ int PopHeap(Task *task,
   int current_node_id = heap_set->Pop(node_pool, bid, tid);
   auto &vc_range = task->vc_range;
   auto* vc_pool = data->vertex_constraints_pool;
+  auto &cc_range = task->cc_range;
+  auto* cc_pool = data->corridor_constraints_pool;
   if (current_node_id >= 0) {
     auto &current_node = node_pool->GetData(bid, current_node_id);
     if (current_node.x == goal_x && current_node.y == goal_y &&
         !vc_pool->IsStopRestricted(vc_range.l, vc_range.r, current_node.t,
+                                   current_node.x, current_node.y) &&
+        !cc_pool->IsStopRestricted(cc_range.l, cc_range.r, current_node.t,
                                    current_node.x, current_node.y)) {
       int id = atomicAdd(&(task->goal_node_num), 1);
       task->goal_node_ids[id] = current_node_id;
@@ -902,6 +961,7 @@ __global__ void Work(bool is_continue_run, GPUCBSData *data,
   auto *heap_set = data->ll_heap_set;
   auto *hash_set = data->ll_hash_set;
   auto *vc_pool = data->vertex_constraints_pool;
+  auto *cc_pool = data->corridor_constraints_pool;
   auto *task_list = data->task_list;
   auto *expand_list = data->ll_expand_list;
   int task_size = task_list->GetSize();
@@ -951,7 +1011,9 @@ __global__ void Work(bool is_continue_run, GPUCBSData *data,
         task->goal_node_num = 0;
         task->goal_node_cost = INT_MAX;
         if (vc_pool->IsVcRestricted(task->vc_range.l, task->vc_range.r, 0,
-                                        start_x, start_y)) {
+                                    start_x, start_y) ||
+            cc_pool->IsRestricted(task->cc_range.l, task->cc_range.r, 0,
+                                  start_x, start_y)) {
           task->state = TaskState::kFinished;
           data->have_at_least_one_work_finish = true;
         } else {
@@ -1087,7 +1149,7 @@ __global__ void SetInitialTask(Task* task, int size, GPUCBSData *data) {
     task_list->SetData(i, task[i]);
     agent_path_pool->SetData(i, Range(-1, -1));
     agent_constraint_range_pool->SetData(
-        i, ConstraintRange(Range(-1, -1), Range(-1, -1)));
+        i, ConstraintRange(Range(-1, -1), Range(-1, -1), Range(-1, -1)));
   }
 }
 
@@ -1178,7 +1240,8 @@ bool GPUCBS::BuildInitialNode(const std::vector<Agent>& agents,
   auto *cpu_task = new Task[size];
   for (int i = 0; i< agents.size(); i++) {
     cpu_task[i] =
-        Task(0, i, Range(-1, -1), Range(-1, -1), TaskState::kNotInit);
+        Task(0, i, Range(-1, -1), Range(-1, -1), Range(-1, -1),
+             TaskState::kNotInit);
   }
   Task* gpu_task;
   CHECK(cudaMalloc(&gpu_task, size * sizeof(Task)));
@@ -1448,6 +1511,7 @@ __global__ void AssignNodeToTask(GPUCBSData *data, int *idle_block_id,
   task->agent_id = agent_id;
   task->vc_range = constraint_range.vc;
   task->ec_range = constraint_range.ec;
+  task->cc_range = constraint_range.cc;
 
   task->state = TaskState::kNotInit;
 }

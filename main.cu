@@ -175,6 +175,11 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << stats.vertex_constraint_pool_size() << std::endl;
   out << "    edge_constraints_materialized: "
       << stats.edge_constraint_pool_size() << std::endl;
+  out << "    corridor_constraints_materialized: "
+      << stats.corridor_constraint_pool_size() << std::endl;
+  out << "    corridor_constraint_self_test_passed: "
+      << (stats.corridor_constraint_self_test_passed() ? "true" : "false")
+      << std::endl;
   const GACBSCorridorTopologyStats& corridor_topology =
       stats.gacbs_corridor_topology_stats();
   out << "  static_map:" << std::endl;

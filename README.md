@@ -144,6 +144,14 @@ and keeps it resident on the GPU. The index is diagnostic-only at this stage:
 interior cells, and their maximum length. It does not yet alter conflict
 selection or constraints.
 
+GACBS also has a GPU-resident corridor range-constraint pool. A macro
+constraint stores a corridor ID, one entrance cell, and an inclusive forbidden
+time interval. The low-level GPU search checks these ranges at the start,
+during expansion, and before accepting a goal that would wait forever.
+`resource_usage.corridor_constraint_self_test_passed` validates the primitive
+when diagnostics are enabled. No corridor constraints are generated until the
+corridor conflict detector is enabled in the next implementation stage.
+
 `conflict_impact_audit` is a read-only, online diagnostic of every selected
 first conflict whose two child replans complete.  A conflict is **cardinal** if
 both child replans increase the parent sum of costs or are infeasible,
