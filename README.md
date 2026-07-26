@@ -176,6 +176,13 @@ Diagnostics therefore require two materialized tasks per stored candidate,
 zero validation errors, and zero executed tasks. This stage still cannot
 classify conflicts as cardinal, semi-cardinal, or non-cardinal.
 
+The shared GPU low-level A* now also supports the probe semantics: it can
+check one inline vertex/edge constraint without appending to a formal
+constraint pool, enforce an optional path-cost upper bound, and avoid writing
+the probe path into the agent-path pool. Probe scheduling remains disabled
+until a separate task batch can be run without competing with ordinary CBS
+child replanning.
+
 ```powershell
 .\build\Release\main.exe `
   --input .\dataset_sample\movingai\cases\random-32-32-20\even\16-02.yaml `

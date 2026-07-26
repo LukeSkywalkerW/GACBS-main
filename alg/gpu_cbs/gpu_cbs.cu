@@ -1234,6 +1234,13 @@ __device__ void Expand(int current_node_id, int goal_node_cost,
                                   next_y)) {
         continue;
       }
+      if (task.inline_constraint.IsVertexRestricted(next_t, next_x,
+                                                     next_y) ||
+          task.inline_constraint.IsEdgeRestricted(
+              current_node.t, current_node.x, current_node.y, next_x,
+              next_y)) {
+        continue;
+      }
       if (cc_pool->IsRestricted(cc_range.l, cc_range.r, next_t, next_x,
                                 next_y)) {
         continue;
@@ -1265,7 +1272,10 @@ __device__ int PopHeap(Task *task,
         !vc_pool->IsStopRestricted(vc_range.l, vc_range.r, current_node.t,
                                    current_node.x, current_node.y) &&
         !cc_pool->IsStopRestricted(cc_range.l, cc_range.r, current_node.t,
-                                   current_node.x, current_node.y)) {
+                                   current_node.x, current_node.y) &&
+        !task->inline_constraint.IsStopRestricted(current_node.t,
+                                                  current_node.x,
+                                                  current_node.y)) {
       int id = atomicAdd(&(task->goal_node_num), 1);
       task->goal_node_ids[id] = current_node_id;
     }
@@ -1427,19 +1437,29 @@ __global__ void Work(bool is_continue_run, GPUCBSData *data,
         heap_set->ClearNonEmptyHeapNum(bid);
         heap_set->Push(node_pool, bid, 0, 0);
         task->goal_node_num = 0;
-        task->goal_node_cost = INT_MAX;
+        task->goal_node_cost = task->max_allowed_cost >= 0
+                                   ? task->max_allowed_cost + 1
+                                   : INT_MAX;
         if (vc_pool->IsVcRestricted(task->vc_range.l, task->vc_range.r, 0,
                                     start_x, start_y) ||
             cc_pool->IsRestricted(task->cc_range.l, task->cc_range.r, 0,
-                                  start_x, start_y)) {
+                                  start_x, start_y) ||
+            task->inline_constraint.IsVertexRestricted(0, start_x,
+                                                       start_y) ||
+            (task->max_allowed_cost >= 0 && f > task->max_allowed_cost)) {
+          if (task->mode == TaskMode::kSameCostProbe) {
+            task->probe_has_equal_cost_path = 0;
+          }
           task->state = TaskState::kFinished;
           data->have_at_least_one_work_finish = true;
         } else {
           task->state = TaskState::kWorking;
-          auto *hl_node_pool = data->hl_node_pool;
-          auto &hl_node = hl_node_pool->GetData(task->hl_node_id);
-          data->agent_path_pool->SetData(hl_node.agent_path_range.l + agent_id,
-                                         Range(-1, -1));
+          if (task->mode == TaskMode::kReplan) {
+            auto *hl_node_pool = data->hl_node_pool;
+            auto &hl_node = hl_node_pool->GetData(task->hl_node_id);
+            data->agent_path_pool->SetData(
+                hl_node.agent_path_range.l + agent_id, Range(-1, -1));
+          }
         }
       }
     }
@@ -1491,10 +1511,18 @@ __global__ void Work(bool is_continue_run, GPUCBSData *data,
       }
       __syncthreads();
       if (task->goal_node_num == 1 && has_smaller_node == false) {
-        GetPath(data, task, is_out_of_memory);
-        if (tid == 0) {
-          data->have_at_least_one_work_finish = true;
-          task->state = TaskState::kFinished;
+        if (task->mode == TaskMode::kSameCostProbe) {
+          if (tid == 0) {
+            task->probe_has_equal_cost_path = 1;
+            data->have_at_least_one_work_finish = true;
+            task->state = TaskState::kFinished;
+          }
+        } else {
+          GetPath(data, task, is_out_of_memory);
+          if (tid == 0) {
+            data->have_at_least_one_work_finish = true;
+            task->state = TaskState::kFinished;
+          }
         }
 
         #ifdef DELETE_NODE_TEST
@@ -1545,6 +1573,10 @@ __global__ void Work(bool is_continue_run, GPUCBSData *data,
       __syncthreads();
       if (*is_out_of_memory) return;
       __syncthreads();
+    }
+    if (task->mode == TaskMode::kSameCostProbe &&
+        task->probe_has_equal_cost_path == -1) {
+      task->probe_has_equal_cost_path = 0;
     }
     data->have_at_least_one_work_finish = true;
     task->state = TaskState::kFinished;
@@ -1994,6 +2026,7 @@ __global__ void AssignNodeToTask(GPUCBSData *data, int *idle_block_id,
   task->vc_range = constraint_range.vc;
   task->ec_range = constraint_range.ec;
   task->cc_range = constraint_range.cc;
+  task->ConfigureForReplan();
 
   task->state = TaskState::kNotInit;
 }
