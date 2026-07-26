@@ -13,8 +13,13 @@ namespace gpu_cbs {
 class GPUCBS : public BaseAlgorithm {
  public:
   explicit GPUCBS(const Environment& environment,
-                  bool collect_diagnostics = false)
-      : env_(environment), collect_diagnostics_(collect_diagnostics) {};
+                  bool collect_diagnostics = false,
+                  unsigned long long random_seed = 1ULL,
+                  double time_limit_seconds = -1.0)
+      : env_(environment),
+        collect_diagnostics_(collect_diagnostics),
+        random_seed_(random_seed),
+        time_limit_seconds_(time_limit_seconds) {};
 
   bool Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution);
@@ -30,6 +35,8 @@ class GPUCBS : public BaseAlgorithm {
  private:
   const Environment &env_;
   const bool collect_diagnostics_;
+  const unsigned long long random_seed_;
+  const double time_limit_seconds_;
 
 };
 };

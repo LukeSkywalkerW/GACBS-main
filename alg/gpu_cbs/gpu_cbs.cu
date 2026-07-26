@@ -11,7 +11,7 @@
 #include "base/statistics.hpp"
 namespace gpu_cbs {
 
-__global__ void SetupRandomSeed(int seed, curandState* states) {
+__global__ void SetupRandomSeed(unsigned long long seed, curandState* states) {
   int thread_id = blockIdx.x * blockDim.x + threadIdx.x;
   curand_init(seed, thread_id, 0, &states[thread_id]);
 }
@@ -302,7 +302,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   NEW3(LLExpandList, cpu_data, ll_expand_list, grid_dim, block_dim, 5);
 
   NEW_CURAND_STATES(cpu_data, curand_states, grid_dim*block_dim);
-  SetupRandomSeed<<<grid_dim, block_dim>>>(rand(), cpu_data.curand_states);
+  SetupRandomSeed<<<grid_dim, block_dim>>>(random_seed_,
+                                             cpu_data.curand_states);
 
   NEW_GPU_CBS_DATA(GPUCBSData, gpu_data, cpu_data);
 
@@ -1050,7 +1051,8 @@ __global__ void ClearHeap(GPUCBSData *data) {
   data->hl_heap->Clear();
 }
 
-__global__ void BuildNewHLNode(GPUCBSData *data, int *new_node_id,
+__global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
+                               int *first_child_node_id,
                                bool *is_error) {
   __shared__ int new_base_id, new_constraint_range_base_id, new_path_base_id;
   __shared__ int larger_id;
@@ -1060,9 +1062,11 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int *new_node_id,
   auto *agent_constraint_range_pool = data->agent_constraint_range_pool;
   auto *hl_node_pool = data->hl_node_pool;
   auto *agent_path_pool = data->agent_path_pool;
-  auto &current_node = hl_node_pool->GetData(*new_node_id);
+  // Each block creates one child.  The parent ID must be a launch value rather
+  // than mutable device memory: block 0 writes its child ID while block 1 is
+  // still reading the parent, and CUDA provides no grid-wide synchronization.
+  auto &current_node = hl_node_pool->GetData(parent_node_id);
   int agent_size = data->agent_list->GetSize();
-  // int original_node_id = *new_node_id;
   int k = blockIdx.x;
   __syncthreads();
 
@@ -1087,7 +1091,7 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int *new_node_id,
                  data->conflict[k]));
       // printf("Build %d frome %d\n", hl_node_id, original_node_id);
     if (k == 0)
-      (*new_node_id) = hl_node_id;
+      (*first_child_node_id) = hl_node_id;
     else
       data->buffer_node_id = hl_node_id;
   }
@@ -1621,9 +1625,25 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
 
   int min_cost = 2147483647;
   int min_cost_node_id = -1;
-  while (true) {
+  bool timed_out = false;
+  const auto search_start = std::chrono::steady_clock::now();
+  const auto time_limit_reached = [this, &search_start]() {
+    return time_limit_seconds_ > 0.0 &&
+           std::chrono::duration_cast<std::chrono::duration<double>>(
+               std::chrono::steady_clock::now() - search_start)
+                   .count() >= time_limit_seconds_;
+  };
+  while (!timed_out) {
+    if (time_limit_reached()) {
+      timed_out = true;
+      break;
+    }
     InitDataForEachIteration<<<1, 1>>>(data);
     while (true) {
+      if (time_limit_reached()) {
+        timed_out = true;
+        break;
+      }
       // Allocation Stage
       CHECK(cudaMemset(gpu_idle_block_id, 255, sizeof(int)));
       CHECK(cudaMemset(gpu_is_have_work_task, 0, sizeof(bool)));
@@ -1687,8 +1707,8 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         Statistics::GetInstance().AddHighLevelSplit(
             cpu_first_conflict_time % 2 == 0, cpu_first_conflict_time / 2);
 
-        BuildNewHLNode<<<2, BLOCK_DIM>>>(data, gpu_current_hl_node_id,
-                                         gpu_is_error);
+        BuildNewHLNode<<<2, BLOCK_DIM>>>(data, cpu_current_hl_node_id,
+                                         gpu_current_hl_node_id, gpu_is_error);
         ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
         Statistics::GetInstance().AddHighLevelChildrenCreated(2);
       } else {
@@ -1702,6 +1722,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                                  gpu_current_hl_node_id);
       Statistics::GetInstance().AddLowLevelReplanTaskAssigned();
     }
+    if (timed_out) break;
     if (!cpu_is_have_work_task) break;
     cudaEventRecord(start, 0);
     // Calculation Stage
@@ -1713,8 +1734,16 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     Statistics::GetInstance().AddLowLevelSearchTime(run_time/1000.0);
     Statistics::GetInstance().AddLowLevelSearchBatch();
     ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+    if (time_limit_reached()) {
+      timed_out = true;
+      break;
+    }
     // Filling Stage
     while (true) {
+      if (time_limit_reached()) {
+        timed_out = true;
+        break;
+      }
       CHECK(cudaMemset(gpu_finish_task_id, 255, sizeof(int)));
       GetFinishedTask<<<1, BLOCK_DIM>>>(data, gpu_finish_task_id);
       CHECK(cudaMemcpy(&cpu_finish_task_id, gpu_finish_task_id,
@@ -1733,7 +1762,8 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
       ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
     }
   }
-  if (min_cost_node_id != -1) {
+  Statistics::GetInstance().SetGACBSTimedOut(timed_out);
+  if (!timed_out && min_cost_node_id != -1) {
     BuildSolution(agents, min_cost_node_id, data, solution);
     
     #ifdef CONSTRAINT_CHECK 
@@ -1764,6 +1794,6 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   cudaEventDestroy(start);  // 销毁开始事件
   cudaEventDestroy(end); 
   // printf("886 successfully\n");
-  return min_cost_node_id != -1;
+  return !timed_out && min_cost_node_id != -1;
 }
 };

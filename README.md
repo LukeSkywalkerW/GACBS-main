@@ -73,7 +73,7 @@ To collect the first-stage, non-invasive GACBS diagnostics without changing
 the normal solution YAML schema, pass a separate output path:
 
 ```powershell
-.\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output.yaml -a gacbs --gacbs-diagnostics gacbs-diagnostics.yaml
+.\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output.yaml -a gacbs --gacbs-seed 1 --gacbs-time-limit 60 --gacbs-diagnostics gacbs-diagnostics.yaml
 ```
 
 The diagnostics file records high-level CT expansion, conflict and split
@@ -88,6 +88,20 @@ materialized CT node. It groups nodes with a dual 64-bit constraint fingerprint
 and then compares every candidate pair atom by atom, so a hash match alone is
 never reported as a duplicate. The audit does not prune or alter the returned
 solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
+
+`--gacbs-seed` controls the GPU low-level-search seed (default `1`) and records
+it in the diagnostics. GPU block scheduling can still make two runs with the
+same seed follow different but valid search trajectories, so paper experiments
+should use repeated runs and report aggregate statistics. `--gacbs-time-limit`
+is a soft limit checked at host/GPU batch boundaries; a diagnostic output
+records both the configured limit and a timeout outcome. It is not a
+pre-emptive watchdog for a single long GPU kernel.
+
+To audit every bundled room-map case with uniform seed and timeout, run:
+
+```powershell
+.\scripts\run_gacbs_audit_batch.ps1 -TimeLimitSeconds 60 -Seed 1 -Repetitions 3
+```
 
 CBSH2-RTC options can be overridden at runtime:
 ```powershell

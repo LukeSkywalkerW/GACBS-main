@@ -67,7 +67,9 @@ bool ValidateChoice(const std::string& name, const std::string& value,
 
 bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
                            double runtime_seconds, int final_cost,
-                           int final_makespan) {
+                           int final_makespan,
+                           unsigned long long random_seed,
+                           double time_limit_seconds) {
   std::ofstream out(output_file);
   if (!out.is_open()) {
     std::cerr << "failed to write GACBS diagnostics: " << output_file
@@ -82,6 +84,18 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << std::endl;
   out << "final_cost: " << final_cost << std::endl;
   out << "final_makespan: " << final_makespan << std::endl;
+  out << "run_configuration:" << std::endl;
+  out << "  gacbs_seed: " << random_seed << std::endl;
+  out << "  gacbs_time_limit_seconds: ";
+  if (time_limit_seconds > 0.0) {
+    out << time_limit_seconds;
+  } else {
+    out << "null";
+  }
+  out << std::endl;
+  out << "termination:" << std::endl;
+  out << "  timed_out: " << (stats.gacbs_timed_out() ? "true" : "false")
+      << std::endl;
   out << "metrics:" << std::endl;
   out << "  timing_seconds:" << std::endl;
   out << "    end_to_end: " << runtime_seconds << std::endl;
@@ -198,6 +212,8 @@ int main(int argc, char* argv[]) {
   std::string outputFile;
   std::string gacbs_diagnostics_file;
   std::string alg_name = "gacbs";
+  unsigned long long gacbs_seed = 1ULL;
+  double gacbs_time_limit = -1.0;
   float suboptimality = 1.5f;
   size_t max_task_assignments = 1000000000u;
   std::string cbsh2_heuristics;
@@ -220,6 +236,11 @@ int main(int argc, char* argv[]) {
                            "output file (YAML)")(
       "gacbs-diagnostics", po::value<std::string>(&gacbs_diagnostics_file),
       "write GACBS baseline diagnostics to this YAML file")(
+      "gacbs-seed", po::value<unsigned long long>(&gacbs_seed)
+                        ->default_value(1ULL),
+      "fixed GACBS random seed for reproducible runs")(
+      "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
+      "GACBS soft time limit in seconds; checked between GPU batches")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
       "algorithm: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
       "cbsh2, cbsh2_sipp, cbsh2_basic")(
@@ -281,6 +302,10 @@ int main(int argc, char* argv[]) {
       gacbs_diagnostics_file == outputFile) {
     std::cerr << "gacbs-diagnostics must not overwrite the solution output"
               << std::endl;
+    return 1;
+  }
+  if (vm.count("gacbs-time-limit") != 0u && gacbs_time_limit <= 0.0) {
+    std::cerr << "gacbs-time-limit must be > 0" << std::endl;
     return 1;
   }
 
@@ -404,7 +429,8 @@ int main(int argc, char* argv[]) {
 
   const Environment env(dimx, dimy, obstacles);
   Solver solver(env, alg_name, suboptimality, max_task_assignments,
-                cbsh2_options, !gacbs_diagnostics_file.empty());
+                cbsh2_options, !gacbs_diagnostics_file.empty(), gacbs_seed,
+                gacbs_time_limit);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
               << ". Supported algorithms: gacbs, cbs, ecbs, cbs_ta, ecbs_ta, "
@@ -415,6 +441,14 @@ int main(int argc, char* argv[]) {
   alg_name = solver.algorithm_name();
   if (!gacbs_diagnostics_file.empty() && alg_name != "GACBS") {
     std::cerr << "--gacbs-diagnostics requires algorithm gacbs" << std::endl;
+    return 1;
+  }
+  const bool gacbs_seed_was_explicit =
+      vm.count("gacbs-seed") != 0u && !vm["gacbs-seed"].defaulted();
+  if (alg_name != "GACBS" &&
+      (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
+    std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm gacbs"
+              << std::endl;
     return 1;
   }
   std::cout << "algorithm: " << alg_name << std::endl;
@@ -494,7 +528,7 @@ int main(int argc, char* argv[]) {
   if (alg_name == "GACBS" && !gacbs_diagnostics_file.empty() &&
       !WriteGacbsDiagnostics(gacbs_diagnostics_file, success,
                              timer.ElapsedSeconds(), final_cost,
-                             final_makespan)) {
+                             final_makespan, gacbs_seed, gacbs_time_limit)) {
     return 1;
   }
   // cudaDeviceReset();

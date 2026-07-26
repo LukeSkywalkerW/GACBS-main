@@ -1,0 +1,98 @@
+param(
+    [string]$DatasetRoot = "dataset_sample/room-64-64-8",
+    [string]$OutputDirectory = "results/gacbs-audit",
+    [string]$Executable = "build/Release/main.exe",
+    [UInt64]$Seed = 1,
+    [double]$TimeLimitSeconds = 60,
+    [int]$Repetitions = 1,
+    [int]$MaxInstances = 0,
+    [switch]$Resume
+)
+
+$ErrorActionPreference = "Stop"
+
+if ($TimeLimitSeconds -le 0) {
+    throw "TimeLimitSeconds must be greater than zero."
+}
+if ($MaxInstances -lt 0) {
+    throw "MaxInstances must be zero (all cases) or a positive integer."
+}
+if ($Repetitions -le 0) {
+    throw "Repetitions must be a positive integer."
+}
+
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$datasetPath = Join-Path $repositoryRoot $DatasetRoot
+$outputPath = Join-Path $repositoryRoot $OutputDirectory
+$executablePath = Join-Path $repositoryRoot $Executable
+if (-not (Test-Path -LiteralPath $datasetPath -PathType Container)) {
+    throw "Dataset directory not found: $datasetPath"
+}
+if (-not (Test-Path -LiteralPath $executablePath -PathType Leaf)) {
+    throw "Executable not found: $executablePath"
+}
+
+New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
+$summaryPath = Join-Path $outputPath "summary.csv"
+$rows = @()
+if ($Resume -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
+    $rows = @(Import-Csv -LiteralPath $summaryPath)
+}
+$instances = Get-ChildItem -LiteralPath $datasetPath -Filter *.yaml -File |
+    Sort-Object Name
+if ($MaxInstances -gt 0) {
+    $instances = $instances | Select-Object -First $MaxInstances
+}
+
+function Get-DiagnosticValue([string]$Path, [string]$Key) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+    $match = Select-String -LiteralPath $Path -Pattern ("^\s*" +
+        [regex]::Escape($Key) + ":\s*(.+?)\s*$") | Select-Object -First 1
+    if ($null -eq $match) { return "" }
+    return $match.Matches[0].Groups[1].Value
+}
+
+foreach ($instance in $instances) {
+    $stem = [IO.Path]::GetFileNameWithoutExtension($instance.Name)
+    for ($repetition = 1; $repetition -le $Repetitions; ++$repetition) {
+        $runSeed = $Seed + [UInt64]($repetition - 1)
+        $runStem = "$stem-r{0:D2}" -f $repetition
+        $solutionPath = Join-Path $outputPath "$runStem-solution.yaml"
+        $diagnosticsPath = Join-Path $outputPath "$runStem-diagnostics.yaml"
+        $stdoutPath = Join-Path $outputPath "$runStem-stdout.log"
+        $stderrPath = Join-Path $outputPath "$runStem-stderr.log"
+        if ($Resume -and (Test-Path -LiteralPath $diagnosticsPath -PathType Leaf)) {
+            Write-Host "skip existing: $runStem"
+            continue
+        }
+
+        Write-Host "run: $runStem (seed=$runSeed)"
+        $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+        & $executablePath --input $instance.FullName --output $solutionPath `
+            --algorithm gacbs --gacbs-seed $runSeed `
+            --gacbs-time-limit $TimeLimitSeconds `
+            --gacbs-diagnostics $diagnosticsPath 1> $stdoutPath 2> $stderrPath
+        $exitCode = $LASTEXITCODE
+        $stopwatch.Stop()
+
+        $agentCount = ($stem -split '-')[0]
+        $rows += [PSCustomObject]@{
+            instance = $instance.Name
+            repetition = $repetition
+            seed = $runSeed
+            agents = $agentCount
+            exit_code = $exitCode
+            wall_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 6)
+            final_success = Get-DiagnosticValue $diagnosticsPath "final_success"
+            timed_out = Get-DiagnosticValue $diagnosticsPath "timed_out"
+            final_cost = Get-DiagnosticValue $diagnosticsPath "final_cost"
+            high_level_nodes = Get-DiagnosticValue $diagnosticsPath "high_level_nodes_materialized"
+            exact_duplicate_nodes = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_nodes"
+            exact_duplicate_ratio = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_ratio"
+            diagnostics_file = $diagnosticsPath
+        }
+    }
+}
+
+$rows | Export-Csv -LiteralPath $summaryPath -NoTypeInformation -Encoding utf8
+Write-Host "wrote summary: $summaryPath"

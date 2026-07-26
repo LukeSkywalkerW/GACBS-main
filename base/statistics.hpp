@@ -54,6 +54,7 @@ class Statistics {
     high_level_state_audit_self_check_passed_ = false;
     high_level_state_audit_distinct_check_performed_ = false;
     high_level_state_audit_distinct_check_passed_ = false;
+    gacbs_timed_out_ = false;
   }
 
   void AddLowLevelSearchTime(double time) {
@@ -165,6 +166,7 @@ class Statistics {
         distinct_check_performed;
     high_level_state_audit_distinct_check_passed_ = distinct_check_passed;
   }
+  void SetGACBSTimedOut(bool timed_out) { gacbs_timed_out_ = timed_out; }
 
 
   static Statistics& GetInstance(void) {
@@ -289,6 +291,7 @@ class Statistics {
   bool high_level_state_audit_distinct_check_passed() const {
     return high_level_state_audit_distinct_check_passed_;
   }
+  bool gacbs_timed_out() const { return gacbs_timed_out_; }
 
  private:
   double low_level_search_time_;
@@ -336,4 +339,5 @@ class Statistics {
   bool high_level_state_audit_self_check_passed_;
   bool high_level_state_audit_distinct_check_performed_;
   bool high_level_state_audit_distinct_check_passed_;
+  bool gacbs_timed_out_;
 };
