@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 struct HighLevelConflictImpactAudit {
   std::uint64_t split_pairs_started = 0;
@@ -81,6 +82,9 @@ class Statistics {
     high_level_state_audit_distinct_check_passed_ = false;
     high_level_conflict_impact_audit_ = HighLevelConflictImpactAudit{};
     gacbs_timed_out_ = false;
+    gacbs_out_of_memory_ = false;
+    gacbs_out_of_memory_source_ = "none";
+    gacbs_out_of_memory_stage_ = "none";
   }
 
   void AddLowLevelSearchTime(double time) {
@@ -193,6 +197,11 @@ class Statistics {
     high_level_state_audit_distinct_check_passed_ = distinct_check_passed;
   }
   void SetGACBSTimedOut(bool timed_out) { gacbs_timed_out_ = timed_out; }
+  void SetGACBSOutOfMemory(const char* source, const char* stage) {
+    gacbs_out_of_memory_ = true;
+    gacbs_out_of_memory_source_ = source;
+    gacbs_out_of_memory_stage_ = stage;
+  }
   void SetHighLevelConflictImpactAudit(
       const HighLevelConflictImpactAudit& audit) {
     high_level_conflict_impact_audit_ = audit;
@@ -326,6 +335,13 @@ class Statistics {
     return high_level_conflict_impact_audit_;
   }
   bool gacbs_timed_out() const { return gacbs_timed_out_; }
+  bool gacbs_out_of_memory() const { return gacbs_out_of_memory_; }
+  const std::string& gacbs_out_of_memory_source() const {
+    return gacbs_out_of_memory_source_;
+  }
+  const std::string& gacbs_out_of_memory_stage() const {
+    return gacbs_out_of_memory_stage_;
+  }
 
  private:
   double low_level_search_time_;
@@ -375,4 +391,7 @@ class Statistics {
   bool high_level_state_audit_distinct_check_passed_;
   HighLevelConflictImpactAudit high_level_conflict_impact_audit_;
   bool gacbs_timed_out_;
+  bool gacbs_out_of_memory_;
+  std::string gacbs_out_of_memory_source_;
+  std::string gacbs_out_of_memory_stage_;
 };

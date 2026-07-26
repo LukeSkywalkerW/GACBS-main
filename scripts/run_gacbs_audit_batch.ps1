@@ -114,6 +114,9 @@ foreach ($instance in $instances) {
             wall_seconds = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 6)
             final_success = Get-DiagnosticValue $diagnosticsPath "final_success"
             timed_out = Get-DiagnosticValue $diagnosticsPath "timed_out"
+            out_of_memory = Get-DiagnosticValue $diagnosticsPath "out_of_memory"
+            out_of_memory_source = Get-DiagnosticValue $diagnosticsPath "out_of_memory_source"
+            out_of_memory_stage = Get-DiagnosticValue $diagnosticsPath "out_of_memory_stage"
             final_cost = Get-DiagnosticValue $diagnosticsPath "final_cost"
             high_level_nodes = Get-DiagnosticValue $diagnosticsPath "high_level_nodes_materialized"
             exact_duplicate_nodes = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_nodes"

@@ -123,6 +123,11 @@ the normal solution YAML schema, pass a separate output path:
 The diagnostics file records high-level CT expansion, conflict and split
 counts, low-level replanning outcomes, and cumulative constraint-pool usage.
 It is also written when planning is unsuccessful.
+The `termination` section distinguishes a soft `timed_out` result from
+`out_of_memory`. For the latter, `out_of_memory_source` identifies either a
+CUDA runtime allocation failure or an exhausted fixed algorithm pool, and
+`out_of_memory_stage` identifies the affected GACBS stage. The batch summary
+exports the same three fields so such runs are not mistaken for timeouts.
 `replan_node_pool_entries_*` measures allocated low-level node-pool entries,
 not the strict number of node expansions; constraint-pool counts likewise
 include entries copied from parent CT nodes.

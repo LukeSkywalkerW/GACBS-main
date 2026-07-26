@@ -53,6 +53,36 @@ __global__ void SnapshotGACBSResourceUsage(GPUCBSData *data,
 
 namespace {
 
+enum class GACBSMemoryFailure {
+  kNone,
+  kAlgorithmPool,
+  kCudaRuntime,
+};
+
+GACBSMemoryFailure CheckGACBSMemoryFailure(bool* gpu_is_out_of_memory) {
+  bool cpu_is_out_of_memory = false;
+  const cudaError_t status = cudaMemcpy(
+      &cpu_is_out_of_memory, gpu_is_out_of_memory,
+      sizeof(cpu_is_out_of_memory), cudaMemcpyDeviceToHost);
+  if (status == cudaErrorMemoryAllocation) {
+    // Clear the asynchronous CUDA error before freeing the run's resources.
+    cudaGetLastError();
+    return GACBSMemoryFailure::kCudaRuntime;
+  }
+  CHECK(status);
+  return cpu_is_out_of_memory ? GACBSMemoryFailure::kAlgorithmPool
+                              : GACBSMemoryFailure::kNone;
+}
+
+void RecordGACBSMemoryFailure(GACBSMemoryFailure failure,
+                              const char* stage) {
+  if (failure == GACBSMemoryFailure::kNone) return;
+  Statistics::GetInstance().SetGACBSOutOfMemory(
+      failure == GACBSMemoryFailure::kCudaRuntime ? "cuda_runtime"
+                                                   : "algorithm_pool",
+      stage);
+}
+
 struct HostHLStateFingerprint {
   unsigned long long primary;
   unsigned long long secondary;
@@ -434,7 +464,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
 
   bool res = CoreSearch(agents, solution, gpu_data);
 
-  if (collect_diagnostics_) {
+  if (collect_diagnostics_ &&
+      !Statistics::GetInstance().gacbs_out_of_memory()) {
     GACBSResourceUsage cpu_resource_usage;
     GACBSResourceUsage *gpu_resource_usage;
     CHECK(cudaMalloc(&gpu_resource_usage, sizeof(GACBSResourceUsage)));
@@ -1117,8 +1148,8 @@ __global__ void ResizeTaskList(GPUCBSData *data) {
   }
 }
 
-void GPUCBS::BuildInitialNode(const std::vector<Agent>& agents,
-                      GPUCBSData *data) {
+bool GPUCBS::BuildInitialNode(const std::vector<Agent>& agents,
+                              GPUCBSData *data) {
   int size = agents.size();
   auto *cpu_task = new Task[size];
   for (int i = 0; i< agents.size(); i++) {
@@ -1130,14 +1161,22 @@ void GPUCBS::BuildInitialNode(const std::vector<Agent>& agents,
   CHECK(cudaMemcpy(gpu_task, cpu_task, size * sizeof(Task),
                    cudaMemcpyHostToDevice));
   SetInitialTask<<<1, BLOCK_DIM>>>(gpu_task, size, data);
-  delete cpu_task;
+  delete[] cpu_task;
   CHECK(cudaFree(gpu_task));
   NEW_BASE_TYPE(bool, cpu_is_error, gpu_is_error);
   Work<<<GRID_DIM, BLOCK_DIM>>>(true, data, gpu_is_error);
-  ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+  const GACBSMemoryFailure memory_failure =
+      CheckGACBSMemoryFailure(gpu_is_error);
+  if (memory_failure != GACBSMemoryFailure::kNone) {
+    cudaFree(gpu_is_error);
+    RecordGACBSMemoryFailure(memory_failure, "initial_low_level");
+    return false;
+  }
   InitFirstNode<<<1, BLOCK_DIM>>>(data);
   ERROR_CHECK(cpu_is_error, gpu_is_error, "start is not reachable to goal");
+  cudaFree(gpu_is_error);
   ResizeTaskList<<<1, BLOCK_DIM>>>(data);
+  return true;
 }
 
 
@@ -1764,7 +1803,16 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
 
   cudaEventRecord(start, 0);
   // Initialization Stage
-  BuildInitialNode(agents, data);
+  if (!BuildInitialNode(agents, data)) {
+    Statistics::GetInstance().SetGACBSTimedOut(false);
+    if (collect_diagnostics_) {
+      Statistics::GetInstance().SetHighLevelConflictImpactAudit(
+          HighLevelConflictImpactAudit{});
+    }
+    cudaEventDestroy(start);
+    cudaEventDestroy(end);
+    return false;
+  }
   cudaEventRecord(end, 0);
   cudaEventSynchronize(end);
   float run_time;
@@ -1773,7 +1821,9 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
 
   NEW_BASE_TYPE(int, cpu_current_hl_node_id, gpu_current_hl_node_id);
   NEW_BASE_TYPE(int, cpu_idle_block_id, gpu_idle_block_id);
-  NEW_BASE_TYPE(bool, cpu_is_error, gpu_is_error);
+  bool* gpu_is_error;
+  CHECK(cudaMalloc(&gpu_is_error, sizeof(bool)));
+  CHECK(cudaMemset(gpu_is_error, 0, sizeof(bool)));
   NEW_BASE_TYPE(int, cpu_status, gpu_status);
   NEW_BASE_TYPE(int, cpu_current_cost, gpu_current_cost);
   NEW_BASE_TYPE(bool, cpu_is_have_work_task, gpu_is_have_work_task);
@@ -1790,6 +1840,15 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   int min_cost = 2147483647;
   int min_cost_node_id = -1;
   bool timed_out = false;
+  bool out_of_memory = false;
+  const auto record_memory_failure = [&out_of_memory](
+                                       GACBSMemoryFailure failure,
+                                       const char* stage) {
+    if (failure == GACBSMemoryFailure::kNone) return false;
+    RecordGACBSMemoryFailure(failure, stage);
+    out_of_memory = true;
+    return true;
+  };
   const auto search_start = std::chrono::steady_clock::now();
   const auto time_limit_reached = [this, &search_start]() {
     return time_limit_seconds_ > 0.0 &&
@@ -1862,7 +1921,10 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         GetFirstConflict<<<1, BLOCK_DIM>>>(data, gpu_current_hl_node_id,
                                                   gpu_first_conflict_time,
                                                   gpu_is_error);
-        ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+        if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
+                                  "first_conflict")) {
+          break;
+        }
         cudaEventRecord(end, 0);
         cudaEventSynchronize(end);
         float run_time;
@@ -1879,7 +1941,10 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
 
         BuildNewHLNode<<<2, BLOCK_DIM>>>(data, cpu_current_hl_node_id,
                                          gpu_current_hl_node_id, gpu_is_error);
-        ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+        if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
+                                  "high_level_child")) {
+          break;
+        }
         Statistics::GetInstance().AddHighLevelChildrenCreated(2);
       } else {
         Statistics::GetInstance().AddHighLevelBufferNodeSelected();
@@ -1892,7 +1957,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                                  gpu_current_hl_node_id);
       Statistics::GetInstance().AddLowLevelReplanTaskAssigned();
     }
-    if (timed_out) break;
+    if (timed_out || out_of_memory) break;
     if (!cpu_is_have_work_task) break;
     cudaEventRecord(start, 0);
     // Calculation Stage
@@ -1903,7 +1968,10 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     cudaEventElapsedTime(&run_time, start, end);
     Statistics::GetInstance().AddLowLevelSearchTime(run_time/1000.0);
     Statistics::GetInstance().AddLowLevelSearchBatch();
-    ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+    if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
+                              "low_level_replan")) {
+      break;
+    }
     if (time_limit_reached()) {
       timed_out = true;
       break;
@@ -1936,15 +2004,19 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                          cudaMemcpyDeviceToHost));
         split_impact_collector.RecordChild(cpu_split_child_result);
       }
-      ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
+      if (record_memory_failure(CheckGACBSMemoryFailure(gpu_is_error),
+                                "high_level_heap")) {
+        break;
+      }
     }
+    if (out_of_memory) break;
   }
   Statistics::GetInstance().SetGACBSTimedOut(timed_out);
   if (collect_diagnostics_) {
     Statistics::GetInstance().SetHighLevelConflictImpactAudit(
         split_impact_collector.Finalize());
   }
-  if (!timed_out && min_cost_node_id != -1) {
+  if (!timed_out && !out_of_memory && min_cost_node_id != -1) {
     BuildSolution(agents, min_cost_node_id, data, solution);
     
     #ifdef CONSTRAINT_CHECK 
@@ -1978,6 +2050,6 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   cudaEventDestroy(start);  // 销毁开始事件
   cudaEventDestroy(end); 
   // printf("886 successfully\n");
-  return !timed_out && min_cost_node_id != -1;
+  return !timed_out && !out_of_memory && min_cost_node_id != -1;
 }
 };

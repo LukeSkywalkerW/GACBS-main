@@ -27,7 +27,7 @@ class GPUCBS : public BaseAlgorithm {
   bool CoreSearch(const std::vector<Agent>& agents,
     std::vector<std::vector<Location>>* solution,
     GPUCBSData *data);
-  void BuildInitialNode(const std::vector<Agent>& agents,
+  bool BuildInitialNode(const std::vector<Agent>& agents,
     GPUCBSData *data);
   void BuildSolution(const std::vector<Agent> &agents,
       const int &min_cost_node_id, GPUCBSData *data,

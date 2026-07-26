@@ -96,6 +96,12 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
   out << "termination:" << std::endl;
   out << "  timed_out: " << (stats.gacbs_timed_out() ? "true" : "false")
       << std::endl;
+  out << "  out_of_memory: "
+      << (stats.gacbs_out_of_memory() ? "true" : "false") << std::endl;
+  out << "  out_of_memory_source: " << stats.gacbs_out_of_memory_source()
+      << std::endl;
+  out << "  out_of_memory_stage: " << stats.gacbs_out_of_memory_stage()
+      << std::endl;
   out << "metrics:" << std::endl;
   out << "  timing_seconds:" << std::endl;
   out << "    end_to_end: " << runtime_seconds << std::endl;
