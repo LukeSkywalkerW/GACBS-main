@@ -2,6 +2,8 @@ param(
     [string]$DatasetRoot = "dataset_sample/movingai/cases",
     [string]$OutputDirectory = "results/gacbs-impact-movingai-even-screen",
     [string]$Executable = "build/Release/main.exe",
+    [ValidateSet("gacbs", "gacbs_corridor_screen", "gacbs_corridor")]
+    [string]$Algorithm = "gacbs",
     [ValidateSet("even", "random")]
     [string]$ScenarioType = "even",
     [UInt64]$Seed = 1,
@@ -53,14 +55,15 @@ foreach ($mapName in $Maps) {
         -DatasetRoot $mapDatasetRoot `
         -OutputDirectory $mapOutputDirectory `
         -Executable $Executable `
+        -Algorithm $Algorithm `
         -Seed $Seed `
         -TimeLimitSeconds $TimeLimitSeconds `
         -Repetitions $Repetitions `
         -AgentCounts $AgentCounts `
         -MaxInstancesPerAgentCount $InstancesPerAgentCount `
         -Resume:$Resume
-    if ($LASTEXITCODE -ne 0) {
-        throw "Batch audit failed for $mapName / $ScenarioType with exit code $LASTEXITCODE"
+    if (-not $?) {
+        throw "Batch audit failed for $mapName / $ScenarioType"
     }
 
     $mapSummary = Join-Path $repositoryRoot (Join-Path $mapOutputDirectory "summary.csv")

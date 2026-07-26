@@ -94,6 +94,7 @@ struct CorridorTraversal {
 struct CorridorConflictCandidate {
   int valid;
   int geometric_candidate;
+  int safe_interval_candidate;
   int corridor_id;
   int agent[2];
   CorridorTraversal traversal[2];
@@ -216,6 +217,7 @@ __global__ void DetectCorridorConflict(GPUCBSData *data,
   if (blockIdx.x != 0 || threadIdx.x != 0) return;
   candidate->valid = 0;
   candidate->geometric_candidate = 0;
+  candidate->safe_interval_candidate = 0;
   candidate->corridor_id = -1;
   if (data->conflict_state != ConflictState::kVertexConflict &&
       data->conflict_state != ConflictState::kEdgeConflict) {
@@ -424,7 +426,8 @@ __global__ void ProbeCorridorTravelTimes(
 
 __global__ void FinalizeCorridorConflict(
     GPUCBSData *data, CorridorConflictCandidate *candidate,
-    const int *earliest_arrival, const int *bypass_arrival) {
+    const int *earliest_arrival, const int *bypass_arrival,
+    bool apply_corridor_pruning) {
   if (blockIdx.x != 0 || threadIdx.x != 0 || candidate->valid == 0) return;
   const int first = earliest_arrival[0];
   const int second = earliest_arrival[1];
@@ -449,7 +452,12 @@ __global__ void FinalizeCorridorConflict(
       second_bypass == INT_MAX ? second_pair_bound
                                : min(second_bypass - 1, second_pair_bound);
   if (first_range_end < 0 || second_range_end < 0 ||
-      candidate->traversal[0].exit_time > first_range_end ||
+      first_range_end == INT_MAX || second_range_end == INT_MAX) {
+    candidate->valid = 0;
+    return;
+  }
+  candidate->safe_interval_candidate = 1;
+  if (candidate->traversal[0].exit_time > first_range_end ||
       candidate->traversal[1].exit_time > second_range_end) {
     candidate->valid = 0;
     return;
@@ -461,7 +469,9 @@ __global__ void FinalizeCorridorConflict(
   candidate->bypass_arrival[1] = second_bypass;
   candidate->range_end[0] = first_range_end;
   candidate->range_end[1] = second_range_end;
-  data->conflict_state = ConflictState::kCorridorConflict;
+  if (apply_corridor_pruning) {
+    data->conflict_state = ConflictState::kCorridorConflict;
+  }
 }
 
 namespace {
@@ -847,6 +857,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
   Statistics::GetInstance().SetInitialLowLevelTaskCount(agents.size());
   Statistics::GetInstance().SetGACBSCorridorReasoningEnabled(
       enable_corridor_reasoning_);
+  Statistics::GetInstance().SetGACBSCorridorPruningEnabled(
+      enable_corridor_pruning_);
 
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
@@ -2507,13 +2519,14 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               gpu_corridor_earliest_arrival, gpu_corridor_bypass_arrival);
           FinalizeCorridorConflict<<<1, 1>>>(
               data, gpu_corridor_candidate, gpu_corridor_earliest_arrival,
-              gpu_corridor_bypass_arrival);
+              gpu_corridor_bypass_arrival, enable_corridor_pruning_);
           CHECK(cudaMemcpy(&cpu_corridor_candidate, gpu_corridor_candidate,
                            sizeof(CorridorConflictCandidate),
                            cudaMemcpyDeviceToHost));
           corridor_conflict_accepted = cpu_corridor_candidate.valid != 0;
           Statistics::GetInstance().AddCorridorReasoningAttempt(
               cpu_corridor_candidate.geometric_candidate != 0,
+              cpu_corridor_candidate.safe_interval_candidate != 0,
               corridor_conflict_accepted);
           if (corridor_conflict_accepted && collect_diagnostics_) {
             GACBSCorridorReasoningSample sample;
@@ -2548,16 +2561,18 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         float run_time;
         cudaEventElapsedTime(&run_time, start, end);
         Statistics::GetInstance().AddConflictTime(run_time/1000.0);
+        const bool corridor_conflict_applied =
+            corridor_conflict_accepted && enable_corridor_pruning_;
         const bool split_is_vertex =
-            !corridor_conflict_accepted &&
+            !corridor_conflict_applied &&
             cpu_first_conflict_time % 2 == 0;
         Statistics::GetInstance().AddHighLevelSplit(
             split_is_vertex, cpu_first_conflict_time / 2,
-            corridor_conflict_accepted);
+            corridor_conflict_applied);
         if (collect_diagnostics_) {
           split_impact_collector.RegisterSplit(
               cpu_current_hl_node_id, cpu_current_cost,
-              split_is_vertex, corridor_conflict_accepted,
+              split_is_vertex, corridor_conflict_applied,
               cpu_first_conflict_time / 2);
         }
 

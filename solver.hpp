@@ -45,7 +45,14 @@ class Solver {
       alg_name_ = "GACBS-Corridor";
       alg_ = std::make_shared<gpu_cbs::GPUCBS>(
           env, collect_gacbs_diagnostics, gacbs_random_seed,
-          gacbs_time_limit_seconds, true);
+          gacbs_time_limit_seconds, true, true);
+    } else if (key == "gacbs_corridor_screen" ||
+               key == "gpu_cbs_corridor_screen" ||
+               key == "gacbs_cs") {
+      alg_name_ = "GACBS-Corridor-Screen";
+      alg_ = std::make_shared<gpu_cbs::GPUCBS>(
+          env, collect_gacbs_diagnostics, gacbs_random_seed,
+          gacbs_time_limit_seconds, true, false);
     } else if (key == "cbs" || key == "lib_cbs") {
       alg_name_ = "CBS";
       alg_ = libm_baselines::CreateLibCBS(env, options);

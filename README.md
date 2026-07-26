@@ -93,6 +93,9 @@ On Windows, the helper script configures, builds, and runs a sample:
 The executable supports these algorithms:
 - `gacbs`: GPU-accelerated CBS from this project.
 - `gacbs_corridor`: GACBS with GPU-native standard corridor reasoning.
+- `gacbs_corridor_screen`: runs the same GPU corridor detection and
+  safe-interval validation but deliberately keeps the original vertex/edge
+  split. It is an ablation mode for measuring screening overhead.
 - `cbs`: libMultiRobotPlanning Conflict-Based Search baseline.
 - `ecbs`: libMultiRobotPlanning Enhanced CBS baseline.
 - `cbs_ta`: libMultiRobotPlanning CBS with optimal task assignment.
@@ -164,6 +167,21 @@ to `corridor_reasoning_samples` in the diagnostics YAML. A bypass arrival of
 `-1` means that no bypass reached the endpoint within the comparison horizon;
 the range bound is then determined by the other agent's arrival plus the
 corridor length.
+
+For multi-map funnel screening and ablation, run:
+
+```powershell
+.\scripts\run_gacbs_corridor_ablation.ps1 `
+  -OutputDirectory results/gacbs-corridor-ablation-even-screen-seed1 `
+  -TimeLimitSeconds 30 `
+  -AgentCounts 4,8,12,16,20 `
+  -InstancesPerAgentCount 2
+```
+
+The aggregate output reports the conversion from selected-conflict attempts
+to geometric candidates, safe-interval candidates, and finally accepted
+corridor splits. The complete experimental protocol is in
+`experiments/gacbs_corridor_ablation_protocol.md`.
 
 ```powershell
 .\build\Release\main.exe `

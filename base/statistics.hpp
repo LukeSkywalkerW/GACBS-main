@@ -92,6 +92,7 @@ class Statistics {
     high_level_corridor_conflict_count_ = 0;
     corridor_reasoning_attempt_count_ = 0;
     corridor_reasoning_geometric_candidate_count_ = 0;
+    corridor_reasoning_safe_interval_candidate_count_ = 0;
     corridor_reasoning_accepted_count_ = 0;
     high_level_children_created_count_ = 0;
     high_level_heap_cost_bound_clear_count_ = 0;
@@ -115,6 +116,7 @@ class Statistics {
     corridor_constraint_pool_size_ = 0;
     corridor_constraint_self_test_passed_ = false;
     corridor_reasoning_enabled_ = false;
+    corridor_pruning_enabled_ = false;
     corridor_reasoning_samples_.clear();
 
     high_level_state_audit_time_ = 0;
@@ -173,10 +175,15 @@ class Statistics {
       first_conflict_time_max_ = static_cast<std::uint64_t>(conflict_time);
     }
   }
-  void AddCorridorReasoningAttempt(bool geometric_candidate, bool accepted) {
+  void AddCorridorReasoningAttempt(bool geometric_candidate,
+                                   bool safe_interval_candidate,
+                                   bool accepted) {
     ++corridor_reasoning_attempt_count_;
     if (geometric_candidate) {
       ++corridor_reasoning_geometric_candidate_count_;
+    }
+    if (safe_interval_candidate) {
+      ++corridor_reasoning_safe_interval_candidate_count_;
     }
     if (accepted) ++corridor_reasoning_accepted_count_;
   }
@@ -285,6 +292,9 @@ class Statistics {
   void SetGACBSCorridorReasoningEnabled(bool enabled) {
     corridor_reasoning_enabled_ = enabled;
   }
+  void SetGACBSCorridorPruningEnabled(bool enabled) {
+    corridor_pruning_enabled_ = enabled;
+  }
   void AddGACBSCorridorReasoningSample(
       const GACBSCorridorReasoningSample& sample) {
     corridor_reasoning_samples_.push_back(sample);
@@ -339,6 +349,9 @@ class Statistics {
   }
   std::uint64_t corridor_reasoning_geometric_candidate_count() const {
     return corridor_reasoning_geometric_candidate_count_;
+  }
+  std::uint64_t corridor_reasoning_safe_interval_candidate_count() const {
+    return corridor_reasoning_safe_interval_candidate_count_;
   }
   std::uint64_t high_level_children_created_count() const {
     return high_level_children_created_count_;
@@ -399,6 +412,9 @@ class Statistics {
   }
   bool corridor_reasoning_enabled() const {
     return corridor_reasoning_enabled_;
+  }
+  bool corridor_pruning_enabled() const {
+    return corridor_pruning_enabled_;
   }
   const std::vector<GACBSCorridorReasoningSample>&
   corridor_reasoning_samples() const {
@@ -482,6 +498,7 @@ class Statistics {
   std::uint64_t high_level_corridor_conflict_count_;
   std::uint64_t corridor_reasoning_attempt_count_;
   std::uint64_t corridor_reasoning_geometric_candidate_count_;
+  std::uint64_t corridor_reasoning_safe_interval_candidate_count_;
   std::uint64_t corridor_reasoning_accepted_count_;
   std::uint64_t high_level_children_created_count_;
   std::uint64_t high_level_heap_cost_bound_clear_count_;
@@ -505,6 +522,7 @@ class Statistics {
   std::uint64_t corridor_constraint_pool_size_;
   bool corridor_constraint_self_test_passed_;
   bool corridor_reasoning_enabled_;
+  bool corridor_pruning_enabled_;
   std::vector<GACBSCorridorReasoningSample> corridor_reasoning_samples_;
 
   double high_level_state_audit_time_;

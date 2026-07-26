@@ -143,10 +143,16 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << stats.corridor_reasoning_attempt_count() << std::endl;
   out << "    corridor_reasoning_geometric_candidates: "
       << stats.corridor_reasoning_geometric_candidate_count() << std::endl;
+  out << "    corridor_reasoning_safe_interval_candidates: "
+      << stats.corridor_reasoning_safe_interval_candidate_count()
+      << std::endl;
   out << "    corridor_reasoning_accepted: "
       << stats.corridor_reasoning_accepted_count() << std::endl;
   out << "    corridor_reasoning_enabled: "
       << (stats.corridor_reasoning_enabled() ? "true" : "false")
+      << std::endl;
+  out << "    corridor_pruning_enabled: "
+      << (stats.corridor_pruning_enabled() ? "true" : "false")
       << std::endl;
   out << "    children_materialized: "
       << stats.high_level_children_created_count() << std::endl;
@@ -383,8 +389,8 @@ int main(int argc, char* argv[]) {
       "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
       "GACBS soft time limit in seconds; checked between GPU batches")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
-      "algorithm: gacbs, gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, "
-      "simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic")(
+      "algorithm: gacbs, gacbs_corridor_screen, gacbs_corridor, cbs, ecbs, "
+      "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic")(
       "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
       "suboptimality bound for ECBS/ECBS-TA")(
       "max-task-assignments", po::value<size_t>(&max_task_assignments)
@@ -574,18 +580,19 @@ int main(int argc, char* argv[]) {
                 gacbs_time_limit);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
-              << ". Supported algorithms: gacbs, gacbs_corridor, cbs, ecbs, "
-                 "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, "
-                 "cbsh2_basic"
+              << ". Supported algorithms: gacbs, gacbs_corridor_screen, "
+                 "gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, "
+                 "simple_cbs, cbsh2, cbsh2_sipp, cbsh2_basic"
               << std::endl;
     return 1;
   }
   alg_name = solver.algorithm_name();
   const bool is_gacbs =
-      alg_name == "GACBS" || alg_name == "GACBS-Corridor";
+      alg_name == "GACBS" || alg_name == "GACBS-Corridor-Screen" ||
+      alg_name == "GACBS-Corridor";
   if (!gacbs_diagnostics_file.empty() && !is_gacbs) {
-    std::cerr << "--gacbs-diagnostics requires algorithm gacbs or "
-                 "gacbs_corridor"
+    std::cerr << "--gacbs-diagnostics requires algorithm gacbs, "
+                 "gacbs_corridor_screen, or gacbs_corridor"
               << std::endl;
     return 1;
   }
@@ -594,7 +601,7 @@ int main(int argc, char* argv[]) {
   if (!is_gacbs &&
       (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
     std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm "
-                 "gacbs or gacbs_corridor"
+                 "gacbs, gacbs_corridor_screen, or gacbs_corridor"
               << std::endl;
     return 1;
   }

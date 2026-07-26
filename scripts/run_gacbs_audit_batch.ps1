@@ -2,6 +2,8 @@ param(
     [string]$DatasetRoot = "dataset_sample/room-64-64-8",
     [string]$OutputDirectory = "results/gacbs-audit",
     [string]$Executable = "build/Release/main.exe",
+    [ValidateSet("gacbs", "gacbs_corridor_screen", "gacbs_corridor")]
+    [string]$Algorithm = "gacbs",
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
     [int]$Repetitions = 1,
@@ -81,6 +83,16 @@ function Get-DiagnosticValue([string]$Path, [string]$Key) {
     return $match.Matches[0].Groups[1].Value
 }
 
+function Get-Ratio([string]$Numerator, [string]$Denominator) {
+    if ([string]::IsNullOrWhiteSpace($Numerator) -or
+        [string]::IsNullOrWhiteSpace($Denominator)) {
+        return ""
+    }
+    $denominatorValue = [double]$Denominator
+    if ($denominatorValue -eq 0) { return "" }
+    return [Math]::Round(([double]$Numerator) / $denominatorValue, 6)
+}
+
 foreach ($instance in $instances) {
     $stem = [IO.Path]::GetFileNameWithoutExtension($instance.Name)
     for ($repetition = 1; $repetition -le $Repetitions; ++$repetition) {
@@ -98,15 +110,24 @@ foreach ($instance in $instances) {
         Write-Host "run: $runStem (seed=$runSeed)"
         $stopwatch = [Diagnostics.Stopwatch]::StartNew()
         & $executablePath --input $instance.FullName --output $solutionPath `
-            --algorithm gacbs --gacbs-seed $runSeed `
+            --algorithm $Algorithm --gacbs-seed $runSeed `
             --gacbs-time-limit $TimeLimitSeconds `
             --gacbs-diagnostics $diagnosticsPath 1> $stdoutPath 2> $stderrPath
         $exitCode = $LASTEXITCODE
         $stopwatch.Stop()
 
         $agentCount = ($stem -split '-')[0]
+        $attempts = Get-DiagnosticValue $diagnosticsPath `
+            "corridor_reasoning_attempts"
+        $geometricCandidates = Get-DiagnosticValue $diagnosticsPath `
+            "corridor_reasoning_geometric_candidates"
+        $safeIntervalCandidates = Get-DiagnosticValue $diagnosticsPath `
+            "corridor_reasoning_safe_interval_candidates"
+        $accepted = Get-DiagnosticValue $diagnosticsPath `
+            "corridor_reasoning_accepted"
         $rows += [PSCustomObject]@{
             instance = $instance.Name
+            algorithm = $Algorithm
             repetition = $repetition
             seed = $runSeed
             agents = $agentCount
@@ -118,7 +139,23 @@ foreach ($instance in $instances) {
             out_of_memory_source = Get-DiagnosticValue $diagnosticsPath "out_of_memory_source"
             out_of_memory_stage = Get-DiagnosticValue $diagnosticsPath "out_of_memory_stage"
             final_cost = Get-DiagnosticValue $diagnosticsPath "final_cost"
+            high_level_splits = Get-DiagnosticValue $diagnosticsPath `
+                "split_events"
             high_level_nodes = Get-DiagnosticValue $diagnosticsPath "high_level_nodes_materialized"
+            corridor_reasoning_attempts = $attempts
+            corridor_geometric_candidates = $geometricCandidates
+            corridor_safe_interval_candidates = $safeIntervalCandidates
+            corridor_accepted = $accepted
+            corridor_applied_splits = Get-DiagnosticValue $diagnosticsPath `
+                "corridor_conflicts"
+            corridor_constraints = Get-DiagnosticValue $diagnosticsPath `
+                "corridor_constraints_materialized"
+            geometric_per_attempt = Get-Ratio $geometricCandidates $attempts
+            safe_per_geometric = Get-Ratio $safeIntervalCandidates `
+                $geometricCandidates
+            accepted_per_safe = Get-Ratio $accepted $safeIntervalCandidates
+            accepted_per_geometric = Get-Ratio $accepted `
+                $geometricCandidates
             exact_duplicate_nodes = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_nodes"
             exact_duplicate_ratio = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_ratio"
             impact_split_pairs_started = Get-DiagnosticValue $diagnosticsPath "split_pairs_started"
