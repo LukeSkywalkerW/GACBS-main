@@ -122,6 +122,16 @@ and then compares every candidate pair atom by atom, so a hash match alone is
 never reported as a duplicate. The audit does not prune or alter the returned
 solution; use normal runs without `--gacbs-diagnostics` for timing benchmarks.
 
+`conflict_impact_audit` is a read-only, online diagnostic of every selected
+first conflict whose two child replans complete.  A conflict is **cardinal** if
+both child replans increase the parent sum of costs or are infeasible,
+**semi-cardinal** if exactly one does, and **non-cardinal** otherwise. It
+records the classifications separately for vertex and edge conflicts, along
+with incomplete pairs caused by early termination. It reuses the child
+replanning already required by CBS; it does not add low-level searches or alter
+high-level ordering. As with `state_audit`, collect it with
+`--gacbs-diagnostics` and use normal runs for timing benchmarks.
+
 `--gacbs-seed` controls the GPU low-level-search seed (default `1`) and records
 it in the diagnostics. GPU block scheduling can still make two runs with the
 same seed follow different but valid search trajectories, so paper experiments

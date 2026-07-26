@@ -200,6 +200,53 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << (stats.high_level_state_audit_distinct_check_passed() ? "true" :
           "false")
       << std::endl;
+  const HighLevelConflictImpactAudit& impact_audit =
+      stats.high_level_conflict_impact_audit();
+  out << "  conflict_impact_audit:" << std::endl;
+  out << "    split_pairs_started: " << impact_audit.split_pairs_started
+      << std::endl;
+  out << "    split_pairs_completed: " << impact_audit.split_pairs_completed
+      << std::endl;
+  out << "    split_pairs_incomplete: "
+      << impact_audit.split_pairs_incomplete << std::endl;
+  out << "    child_results_observed: "
+      << impact_audit.child_results_observed << std::endl;
+  out << "    feasible_children: " << impact_audit.feasible_children
+      << std::endl;
+  out << "    infeasible_children: " << impact_audit.infeasible_children
+      << std::endl;
+  out << "    cost_increase_children: "
+      << impact_audit.cost_increase_children << std::endl;
+  out << "    cost_unchanged_children: "
+      << impact_audit.cost_unchanged_children << std::endl;
+  out << "    cost_decrease_children: "
+      << impact_audit.cost_decrease_children << std::endl;
+  out << "    cardinal_conflicts: " << impact_audit.cardinal_conflicts
+      << std::endl;
+  out << "    semi_cardinal_conflicts: "
+      << impact_audit.semi_cardinal_conflicts << std::endl;
+  out << "    non_cardinal_conflicts: " << impact_audit.non_cardinal_conflicts
+      << std::endl;
+  out << "    vertex_cardinal_conflicts: "
+      << impact_audit.vertex_cardinal_conflicts << std::endl;
+  out << "    vertex_semi_cardinal_conflicts: "
+      << impact_audit.vertex_semi_cardinal_conflicts << std::endl;
+  out << "    vertex_non_cardinal_conflicts: "
+      << impact_audit.vertex_non_cardinal_conflicts << std::endl;
+  out << "    edge_cardinal_conflicts: "
+      << impact_audit.edge_cardinal_conflicts << std::endl;
+  out << "    edge_semi_cardinal_conflicts: "
+      << impact_audit.edge_semi_cardinal_conflicts << std::endl;
+  out << "    edge_non_cardinal_conflicts: "
+      << impact_audit.edge_non_cardinal_conflicts << std::endl;
+  out << "    parent_cost_mismatch_results: "
+      << impact_audit.parent_cost_mismatch_results << std::endl;
+  out << "    duplicate_child_results: "
+      << impact_audit.duplicate_child_results << std::endl;
+  out << "    invalid_child_index_results: "
+      << impact_audit.invalid_child_index_results << std::endl;
+  out << "    orphan_child_results: " << impact_audit.orphan_child_results
+      << std::endl;
   return true;
 }
 

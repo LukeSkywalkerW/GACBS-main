@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 #include "alg/gpu_conf.h"
@@ -22,6 +23,21 @@ struct GACBSResourceUsage {
   int agent_path_pool_size;
   int vertex_constraint_pool_size;
   int edge_constraint_pool_size;
+};
+
+// Written by PushHLHeap after one child has completed its already-scheduled
+// low-level replanning task. This is copied to the host only in diagnostics
+// mode, after the existing completion synchronization.
+struct HLSplitChildReplanResult {
+  int parent_node_id;
+  int parent_cost;
+  int child_node_id;
+  int child_index;
+  int child_cost;
+  int replan_agent_id;
+  int split_conflict_time;
+  bool split_is_vertex_conflict;
+  bool has_path;
 };
 
 __global__ void SnapshotGACBSResourceUsage(GPUCBSData *data,
@@ -246,6 +262,115 @@ void AuditExactHLConstraintStates(GPUCBSData *data, int node_count) {
       exact_compare_pair_count, constraint_atom_sum, constraint_atom_max,
       self_check_passed, distinct_check_performed, distinct_check_passed);
 }
+
+struct HLSplitImpactPair {
+  int parent_cost;
+  bool is_vertex_conflict;
+  int conflict_time;
+  bool child_seen[2] = {false, false};
+  bool child_has_path[2] = {false, false};
+  int child_cost[2] = {-1, -1};
+  bool classified = false;
+};
+
+class HLSplitImpactCollector {
+ public:
+  void RegisterSplit(int parent_node_id, int parent_cost,
+                     bool is_vertex_conflict, int conflict_time) {
+    const auto inserted = splits_.emplace(
+        parent_node_id, HLSplitImpactPair{parent_cost, is_vertex_conflict,
+                                          conflict_time});
+    if (!inserted.second) {
+      // A high-level node is split at most once. Keep the original record if
+      // an unexpected duplicate is encountered, without perturbing search.
+      ++audit_.orphan_child_results;
+      return;
+    }
+    ++audit_.split_pairs_started;
+  }
+
+  void RecordChild(const HLSplitChildReplanResult& result) {
+    const auto split = splits_.find(result.parent_node_id);
+    if (split == splits_.end()) {
+      ++audit_.orphan_child_results;
+      return;
+    }
+    HLSplitImpactPair& pair = split->second;
+    if (result.child_index < 0 || result.child_index > 1) {
+      ++audit_.invalid_child_index_results;
+      return;
+    }
+    if (pair.child_seen[result.child_index]) {
+      ++audit_.duplicate_child_results;
+      return;
+    }
+    if (result.parent_cost != pair.parent_cost ||
+        result.split_is_vertex_conflict != pair.is_vertex_conflict ||
+        result.split_conflict_time != pair.conflict_time) {
+      ++audit_.parent_cost_mismatch_results;
+    }
+
+    const int child_index = result.child_index;
+    pair.child_seen[child_index] = true;
+    pair.child_has_path[child_index] = result.has_path;
+    pair.child_cost[child_index] = result.child_cost;
+    ++audit_.child_results_observed;
+    if (!result.has_path) {
+      ++audit_.infeasible_children;
+    } else {
+      ++audit_.feasible_children;
+      if (result.child_cost > pair.parent_cost) {
+        ++audit_.cost_increase_children;
+      } else if (result.child_cost == pair.parent_cost) {
+        ++audit_.cost_unchanged_children;
+      } else {
+        ++audit_.cost_decrease_children;
+      }
+    }
+
+    if (pair.child_seen[0] && pair.child_seen[1] && !pair.classified) {
+      pair.classified = true;
+      ++audit_.split_pairs_completed;
+      const bool first_increases_or_fails =
+          !pair.child_has_path[0] || pair.child_cost[0] > pair.parent_cost;
+      const bool second_increases_or_fails =
+          !pair.child_has_path[1] || pair.child_cost[1] > pair.parent_cost;
+      if (first_increases_or_fails && second_increases_or_fails) {
+        ++audit_.cardinal_conflicts;
+        if (pair.is_vertex_conflict) {
+          ++audit_.vertex_cardinal_conflicts;
+        } else {
+          ++audit_.edge_cardinal_conflicts;
+        }
+      } else if (first_increases_or_fails || second_increases_or_fails) {
+        ++audit_.semi_cardinal_conflicts;
+        if (pair.is_vertex_conflict) {
+          ++audit_.vertex_semi_cardinal_conflicts;
+        } else {
+          ++audit_.edge_semi_cardinal_conflicts;
+        }
+      } else {
+        ++audit_.non_cardinal_conflicts;
+        if (pair.is_vertex_conflict) {
+          ++audit_.vertex_non_cardinal_conflicts;
+        } else {
+          ++audit_.edge_non_cardinal_conflicts;
+        }
+      }
+    }
+  }
+
+  HighLevelConflictImpactAudit Finalize() const {
+    HighLevelConflictImpactAudit result = audit_;
+    result.split_pairs_incomplete =
+        result.split_pairs_started - result.split_pairs_completed;
+    return result;
+  }
+
+ private:
+  std::unordered_map<int, HLSplitImpactPair> splits_;
+  HighLevelConflictImpactAudit audit_;
+};
 
 }  // namespace
 
@@ -967,6 +1092,12 @@ __global__ void InitFirstNode(GPUCBSData *data) {
     first_node->max_time = cost_max[0];
     first_node->agent_constraint_range = Range(0, task_size - 1);
     first_node->agent_path_range = Range(0, task_size - 1);
+    first_node->replan_agent_id = -1;
+    first_node->parent_node_id = -1;
+    first_node->parent_cost = first_node->cost;
+    first_node->split_child_index = -1;
+    first_node->split_is_vertex_conflict = false;
+    first_node->split_conflict_time = -1;
     hl_heap->Clear();
     hl_heap->Push(hl_node_pool, 0);
     data->buffer_node_id = -1;
@@ -1088,7 +1219,9 @@ __global__ void BuildNewHLNode(GPUCBSData *data, int parent_node_id,
                      .Length() + 1;
     int hl_node_id = hl_node_pool->PushBack(
           HLNode(cost, new_constraint_range, new_agent_path_range,
-                 data->conflict[k]));
+                 data->conflict[k], parent_node_id, current_node.cost, k,
+                 data->conflict_state == ConflictState::kVertexConflict,
+                 data->conflict[2]));
       // printf("Build %d frome %d\n", hl_node_id, original_node_id);
     if (k == 0)
       (*first_child_node_id) = hl_node_id;
@@ -1258,7 +1391,8 @@ __global__ void AssignNodeToTask(GPUCBSData *data, int *idle_block_id,
 
 __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
                            bool *is_out_of_memory,
-                           int *low_level_node_num) {
+                           int *low_level_node_num,
+                           HLSplitChildReplanResult *audit_result) {
   int low_level_node_pool_entries =
       data->ll_node_pool->GetSize(*finish_task_id);
   *low_level_node_num = low_level_node_pool_entries;
@@ -1270,6 +1404,18 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
       -1) {
     // printf("low_level plan not successful\n");
     *low_level_node_num = -low_level_node_pool_entries - 1;
+    if (audit_result != nullptr) {
+      audit_result->parent_node_id = hl_node.parent_node_id;
+      audit_result->parent_cost = hl_node.parent_cost;
+      audit_result->child_node_id = task->hl_node_id;
+      audit_result->child_index = hl_node.split_child_index;
+      audit_result->child_cost = -1;
+      audit_result->replan_agent_id = task->agent_id;
+      audit_result->split_conflict_time = hl_node.split_conflict_time;
+      audit_result->split_is_vertex_conflict =
+          hl_node.split_is_vertex_conflict;
+      audit_result->has_path = false;
+    }
     task->state = TaskState::kIdle;
     return;
   }
@@ -1286,6 +1432,18 @@ __global__ void PushHLHeap(GPUCBSData *data, int *finish_task_id,
     *low_level_node_num = -low_level_node_pool_entries - 1;
     *is_out_of_memory = true;
     return;
+  }
+  if (audit_result != nullptr) {
+    audit_result->parent_node_id = hl_node.parent_node_id;
+    audit_result->parent_cost = hl_node.parent_cost;
+    audit_result->child_node_id = task->hl_node_id;
+    audit_result->child_index = hl_node.split_child_index;
+    audit_result->child_cost = hl_node.cost;
+    audit_result->replan_agent_id = task->agent_id;
+    audit_result->split_conflict_time = hl_node.split_conflict_time;
+    audit_result->split_is_vertex_conflict =
+        hl_node.split_is_vertex_conflict;
+    audit_result->has_path = true;
   }
   task->state = TaskState::kIdle;
 }
@@ -1622,6 +1780,12 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   NEW_BASE_TYPE(int, cpu_first_conflict_time, gpu_first_conflict_time);
   NEW_BASE_TYPE(int, cpu_finish_task_id, gpu_finish_task_id);
   NEW_BASE_TYPE(int, cpu_low_level_node_num, gpu_low_level_node_num);
+  HLSplitChildReplanResult *gpu_split_child_result = nullptr;
+  HLSplitImpactCollector split_impact_collector;
+  if (collect_diagnostics_) {
+    CHECK(cudaMalloc(&gpu_split_child_result,
+                     sizeof(HLSplitChildReplanResult)));
+  }
 
   int min_cost = 2147483647;
   int min_cost_node_id = -1;
@@ -1706,6 +1870,12 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         Statistics::GetInstance().AddConflictTime(run_time/1000.0);
         Statistics::GetInstance().AddHighLevelSplit(
             cpu_first_conflict_time % 2 == 0, cpu_first_conflict_time / 2);
+        if (collect_diagnostics_) {
+          split_impact_collector.RegisterSplit(
+              cpu_current_hl_node_id, cpu_current_cost,
+              cpu_first_conflict_time % 2 == 0,
+              cpu_first_conflict_time / 2);
+        }
 
         BuildNewHLNode<<<2, BLOCK_DIM>>>(data, cpu_current_hl_node_id,
                                          gpu_current_hl_node_id, gpu_is_error);
@@ -1750,7 +1920,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                          sizeof(int), cudaMemcpyDeviceToHost));
       if (cpu_finish_task_id < 0) break;
       PushHLHeap<<<1, 1>>>(data, gpu_finish_task_id, gpu_is_error,
-                           gpu_low_level_node_num);
+                           gpu_low_level_node_num, gpu_split_child_result);
       CHECK(cudaMemcpy(&cpu_low_level_node_num, gpu_low_level_node_num,
                          sizeof(int), cudaMemcpyDeviceToHost));
       const bool cpu_low_level_task_has_path = cpu_low_level_node_num >= 0;
@@ -1759,10 +1929,21 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
           -cpu_low_level_node_num - 1;
       Statistics::GetInstance().AddLowLevelReplanTaskCompleted(
           cpu_low_level_task_has_path, cpu_low_level_node_pool_entries);
+      if (collect_diagnostics_) {
+        HLSplitChildReplanResult cpu_split_child_result;
+        CHECK(cudaMemcpy(&cpu_split_child_result, gpu_split_child_result,
+                         sizeof(HLSplitChildReplanResult),
+                         cudaMemcpyDeviceToHost));
+        split_impact_collector.RecordChild(cpu_split_child_result);
+      }
       ERROR_CHECK(cpu_is_error, gpu_is_error, "exit");
     }
   }
   Statistics::GetInstance().SetGACBSTimedOut(timed_out);
+  if (collect_diagnostics_) {
+    Statistics::GetInstance().SetHighLevelConflictImpactAudit(
+        split_impact_collector.Finalize());
+  }
   if (!timed_out && min_cost_node_id != -1) {
     BuildSolution(agents, min_cost_node_id, data, solution);
     
@@ -1791,6 +1972,9 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   CHECK(cudaFree(gpu_first_conflict_time));
   CHECK(cudaFree(gpu_finish_task_id));
   CHECK(cudaFree(gpu_low_level_node_num));
+  if (gpu_split_child_result != nullptr) {
+    CHECK(cudaFree(gpu_split_child_result));
+  }
   cudaEventDestroy(start);  // 销毁开始事件
   cudaEventDestroy(end); 
   // printf("886 successfully\n");

@@ -2,6 +2,31 @@
 
 #include <cstdint>
 
+struct HighLevelConflictImpactAudit {
+  std::uint64_t split_pairs_started = 0;
+  std::uint64_t split_pairs_completed = 0;
+  std::uint64_t split_pairs_incomplete = 0;
+  std::uint64_t child_results_observed = 0;
+  std::uint64_t feasible_children = 0;
+  std::uint64_t infeasible_children = 0;
+  std::uint64_t cost_increase_children = 0;
+  std::uint64_t cost_unchanged_children = 0;
+  std::uint64_t cost_decrease_children = 0;
+  std::uint64_t cardinal_conflicts = 0;
+  std::uint64_t semi_cardinal_conflicts = 0;
+  std::uint64_t non_cardinal_conflicts = 0;
+  std::uint64_t vertex_cardinal_conflicts = 0;
+  std::uint64_t vertex_semi_cardinal_conflicts = 0;
+  std::uint64_t vertex_non_cardinal_conflicts = 0;
+  std::uint64_t edge_cardinal_conflicts = 0;
+  std::uint64_t edge_semi_cardinal_conflicts = 0;
+  std::uint64_t edge_non_cardinal_conflicts = 0;
+  std::uint64_t parent_cost_mismatch_results = 0;
+  std::uint64_t duplicate_child_results = 0;
+  std::uint64_t invalid_child_index_results = 0;
+  std::uint64_t orphan_child_results = 0;
+};
+
 class Statistics {
  public:
   Statistics() { Reset(); }
@@ -54,6 +79,7 @@ class Statistics {
     high_level_state_audit_self_check_passed_ = false;
     high_level_state_audit_distinct_check_performed_ = false;
     high_level_state_audit_distinct_check_passed_ = false;
+    high_level_conflict_impact_audit_ = HighLevelConflictImpactAudit{};
     gacbs_timed_out_ = false;
   }
 
@@ -167,6 +193,10 @@ class Statistics {
     high_level_state_audit_distinct_check_passed_ = distinct_check_passed;
   }
   void SetGACBSTimedOut(bool timed_out) { gacbs_timed_out_ = timed_out; }
+  void SetHighLevelConflictImpactAudit(
+      const HighLevelConflictImpactAudit& audit) {
+    high_level_conflict_impact_audit_ = audit;
+  }
 
 
   static Statistics& GetInstance(void) {
@@ -291,6 +321,10 @@ class Statistics {
   bool high_level_state_audit_distinct_check_passed() const {
     return high_level_state_audit_distinct_check_passed_;
   }
+  const HighLevelConflictImpactAudit& high_level_conflict_impact_audit()
+      const {
+    return high_level_conflict_impact_audit_;
+  }
   bool gacbs_timed_out() const { return gacbs_timed_out_; }
 
  private:
@@ -339,5 +373,6 @@ class Statistics {
   bool high_level_state_audit_self_check_passed_;
   bool high_level_state_audit_distinct_check_performed_;
   bool high_level_state_audit_distinct_check_passed_;
+  HighLevelConflictImpactAudit high_level_conflict_impact_audit_;
   bool gacbs_timed_out_;
 };

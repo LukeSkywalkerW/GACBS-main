@@ -102,6 +102,19 @@ foreach ($instance in $instances) {
             high_level_nodes = Get-DiagnosticValue $diagnosticsPath "high_level_nodes_materialized"
             exact_duplicate_nodes = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_nodes"
             exact_duplicate_ratio = Get-DiagnosticValue $diagnosticsPath "exact_duplicate_ratio"
+            impact_split_pairs_started = Get-DiagnosticValue $diagnosticsPath "split_pairs_started"
+            impact_split_pairs_completed = Get-DiagnosticValue $diagnosticsPath "split_pairs_completed"
+            impact_split_pairs_incomplete = Get-DiagnosticValue $diagnosticsPath "split_pairs_incomplete"
+            impact_child_results_observed = Get-DiagnosticValue $diagnosticsPath "child_results_observed"
+            impact_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "cardinal_conflicts"
+            impact_semi_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "semi_cardinal_conflicts"
+            impact_non_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "non_cardinal_conflicts"
+            impact_vertex_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "vertex_cardinal_conflicts"
+            impact_vertex_semi_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "vertex_semi_cardinal_conflicts"
+            impact_vertex_non_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "vertex_non_cardinal_conflicts"
+            impact_edge_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "edge_cardinal_conflicts"
+            impact_edge_semi_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "edge_semi_cardinal_conflicts"
+            impact_edge_non_cardinal_conflicts = Get-DiagnosticValue $diagnosticsPath "edge_non_cardinal_conflicts"
             diagnostics_file = $diagnosticsPath
         }
     }
