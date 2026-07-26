@@ -65,6 +65,18 @@ bool ValidateChoice(const std::string& name, const std::string& value,
   return false;
 }
 
+const char* ConflictImpactClassName(HighLevelConflictImpactClass value) {
+  switch (value) {
+    case HighLevelConflictImpactClass::kCardinal:
+      return "cardinal";
+    case HighLevelConflictImpactClass::kSemiCardinal:
+      return "semi_cardinal";
+    case HighLevelConflictImpactClass::kNonCardinal:
+      return "non_cardinal";
+  }
+  return "unknown";
+}
+
 bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
                            double runtime_seconds, int final_cost,
                            int final_makespan,
@@ -253,6 +265,26 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << impact_audit.invalid_child_index_results << std::endl;
   out << "    orphan_child_results: " << impact_audit.orphan_child_results
       << std::endl;
+  const std::vector<HighLevelConflictImpactSample>& impact_samples =
+      stats.high_level_conflict_impact_samples();
+  out << "  conflict_impact_samples:" << std::endl;
+  out << "    completed_pair_count: " << impact_samples.size() << std::endl;
+  out << "    records:" << std::endl;
+  for (const HighLevelConflictImpactSample& sample : impact_samples) {
+    out << "      - parent_node_id: " << sample.parent_node_id << std::endl;
+    out << "        parent_cost: " << sample.parent_cost << std::endl;
+    out << "        conflict_time: " << sample.conflict_time << std::endl;
+    out << "        conflict_type: "
+        << (sample.is_vertex_conflict ? "vertex" : "edge") << std::endl;
+    out << "        child0_has_path: "
+        << (sample.child_has_path[0] ? "true" : "false") << std::endl;
+    out << "        child0_cost: " << sample.child_cost[0] << std::endl;
+    out << "        child1_has_path: "
+        << (sample.child_has_path[1] ? "true" : "false") << std::endl;
+    out << "        child1_cost: " << sample.child_cost[1] << std::endl;
+    out << "        impact_class: "
+        << ConflictImpactClassName(sample.impact_class) << std::endl;
+  }
   return true;
 }
 

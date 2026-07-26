@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct HighLevelConflictImpactAudit {
   std::uint64_t split_pairs_started = 0;
@@ -26,6 +27,25 @@ struct HighLevelConflictImpactAudit {
   std::uint64_t duplicate_child_results = 0;
   std::uint64_t invalid_child_index_results = 0;
   std::uint64_t orphan_child_results = 0;
+};
+
+enum class HighLevelConflictImpactClass : unsigned char {
+  kCardinal,
+  kSemiCardinal,
+  kNonCardinal,
+};
+
+// One completed CBS split. Diagnostics retain these labels so later pruning
+// experiments can relate cheap conflict features to their realized impact.
+struct HighLevelConflictImpactSample {
+  int parent_node_id = -1;
+  int parent_cost = -1;
+  int conflict_time = -1;
+  bool is_vertex_conflict = false;
+  bool child_has_path[2] = {false, false};
+  int child_cost[2] = {-1, -1};
+  HighLevelConflictImpactClass impact_class =
+      HighLevelConflictImpactClass::kNonCardinal;
 };
 
 class Statistics {
@@ -81,6 +101,7 @@ class Statistics {
     high_level_state_audit_distinct_check_performed_ = false;
     high_level_state_audit_distinct_check_passed_ = false;
     high_level_conflict_impact_audit_ = HighLevelConflictImpactAudit{};
+    high_level_conflict_impact_samples_.clear();
     gacbs_timed_out_ = false;
     gacbs_out_of_memory_ = false;
     gacbs_out_of_memory_source_ = "none";
@@ -205,6 +226,10 @@ class Statistics {
   void SetHighLevelConflictImpactAudit(
       const HighLevelConflictImpactAudit& audit) {
     high_level_conflict_impact_audit_ = audit;
+  }
+  void SetHighLevelConflictImpactSamples(
+      const std::vector<HighLevelConflictImpactSample>& samples) {
+    high_level_conflict_impact_samples_ = samples;
   }
 
 
@@ -334,6 +359,10 @@ class Statistics {
       const {
     return high_level_conflict_impact_audit_;
   }
+  const std::vector<HighLevelConflictImpactSample>&
+  high_level_conflict_impact_samples() const {
+    return high_level_conflict_impact_samples_;
+  }
   bool gacbs_timed_out() const { return gacbs_timed_out_; }
   bool gacbs_out_of_memory() const { return gacbs_out_of_memory_; }
   const std::string& gacbs_out_of_memory_source() const {
@@ -390,6 +419,8 @@ class Statistics {
   bool high_level_state_audit_distinct_check_performed_;
   bool high_level_state_audit_distinct_check_passed_;
   HighLevelConflictImpactAudit high_level_conflict_impact_audit_;
+  std::vector<HighLevelConflictImpactSample>
+      high_level_conflict_impact_samples_;
   bool gacbs_timed_out_;
   bool gacbs_out_of_memory_;
   std::string gacbs_out_of_memory_source_;

@@ -365,7 +365,9 @@ class HLSplitImpactCollector {
           !pair.child_has_path[0] || pair.child_cost[0] > pair.parent_cost;
       const bool second_increases_or_fails =
           !pair.child_has_path[1] || pair.child_cost[1] > pair.parent_cost;
+      HighLevelConflictImpactClass impact_class;
       if (first_increases_or_fails && second_increases_or_fails) {
+        impact_class = HighLevelConflictImpactClass::kCardinal;
         ++audit_.cardinal_conflicts;
         if (pair.is_vertex_conflict) {
           ++audit_.vertex_cardinal_conflicts;
@@ -373,6 +375,7 @@ class HLSplitImpactCollector {
           ++audit_.edge_cardinal_conflicts;
         }
       } else if (first_increases_or_fails || second_increases_or_fails) {
+        impact_class = HighLevelConflictImpactClass::kSemiCardinal;
         ++audit_.semi_cardinal_conflicts;
         if (pair.is_vertex_conflict) {
           ++audit_.vertex_semi_cardinal_conflicts;
@@ -380,6 +383,7 @@ class HLSplitImpactCollector {
           ++audit_.edge_semi_cardinal_conflicts;
         }
       } else {
+        impact_class = HighLevelConflictImpactClass::kNonCardinal;
         ++audit_.non_cardinal_conflicts;
         if (pair.is_vertex_conflict) {
           ++audit_.vertex_non_cardinal_conflicts;
@@ -387,6 +391,11 @@ class HLSplitImpactCollector {
           ++audit_.edge_non_cardinal_conflicts;
         }
       }
+      samples_.push_back(HighLevelConflictImpactSample{
+          result.parent_node_id, pair.parent_cost, pair.conflict_time,
+          pair.is_vertex_conflict,
+          {pair.child_has_path[0], pair.child_has_path[1]},
+          {pair.child_cost[0], pair.child_cost[1]}, impact_class});
     }
   }
 
@@ -397,9 +406,14 @@ class HLSplitImpactCollector {
     return result;
   }
 
+  const std::vector<HighLevelConflictImpactSample>& samples() const {
+    return samples_;
+  }
+
  private:
   std::unordered_map<int, HLSplitImpactPair> splits_;
   HighLevelConflictImpactAudit audit_;
+  std::vector<HighLevelConflictImpactSample> samples_;
 };
 
 }  // namespace
@@ -2015,6 +2029,8 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   if (collect_diagnostics_) {
     Statistics::GetInstance().SetHighLevelConflictImpactAudit(
         split_impact_collector.Finalize());
+    Statistics::GetInstance().SetHighLevelConflictImpactSamples(
+        split_impact_collector.samples());
   }
   if (!timed_out && !out_of_memory && min_cost_node_id != -1) {
     BuildSolution(agents, min_cost_node_id, data, solution);

@@ -147,6 +147,10 @@ with incomplete pairs caused by early termination. It reuses the child
 replanning already required by CBS; it does not add low-level searches or alter
 high-level ordering. As with `state_audit`, collect it with
 `--gacbs-diagnostics` and use normal runs for timing benchmarks.
+For each completed pair, `conflict_impact_samples.records` also exports the
+parent cost, conflict time/type, both child outcomes, and the resulting
+cardinal/semi-cardinal/non-cardinal label. These samples are diagnostic-only
+training and validation data for the later high-level-pruning policy.
 
 `--gacbs-seed` controls the GPU low-level-search seed (default `1`) and records
 it in the diagnostics. GPU block scheduling can still make two runs with the
