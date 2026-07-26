@@ -5,6 +5,7 @@ param(
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
     [int]$Repetitions = 1,
+    [int[]]$AgentCounts = @(),
     [int]$MaxInstances = 0,
     [switch]$Resume
 )
@@ -19,6 +20,9 @@ if ($MaxInstances -lt 0) {
 }
 if ($Repetitions -le 0) {
     throw "Repetitions must be a positive integer."
+}
+if (@($AgentCounts | Where-Object { $_ -le 0 }).Count -gt 0) {
+    throw "AgentCounts must contain positive agent counts only."
 }
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
@@ -40,8 +44,17 @@ if ($Resume -and (Test-Path -LiteralPath $summaryPath -PathType Leaf)) {
 }
 $instances = Get-ChildItem -LiteralPath $datasetPath -Filter *.yaml -File |
     Sort-Object Name
+if ($AgentCounts.Count -gt 0) {
+    $instances = $instances | Where-Object {
+        $agentCount = [int](([IO.Path]::GetFileNameWithoutExtension($_.Name) -split '-')[0])
+        $AgentCounts -contains $agentCount
+    }
+}
 if ($MaxInstances -gt 0) {
     $instances = $instances | Select-Object -First $MaxInstances
+}
+if (@($instances).Count -eq 0) {
+    throw "No input instances matched the requested AgentCounts filter."
 }
 
 function Get-DiagnosticValue([string]$Path, [string]$Key) {

@@ -103,6 +103,13 @@ To audit every bundled room-map case with uniform seed and timeout, run:
 .\scripts\run_gacbs_audit_batch.ps1 -TimeLimitSeconds 60 -Seed 1 -Repetitions 3
 ```
 
+For a longer run on only the difficult bundled instances, select agent counts
+explicitly:
+
+```powershell
+.\scripts\run_gacbs_audit_batch.ps1 -TimeLimitSeconds 180 -Seed 1 -AgentCounts 13,16,19,22,25,28
+```
+
 CBSH2-RTC options can be overridden at runtime:
 ```powershell
 .\build\Release\main.exe -i dataset_sample\room-64-64-8\10-0.yaml -o output-cbsh2-cg.yaml -a cbsh2 --cbsh2-heuristics CG
