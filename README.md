@@ -43,6 +43,17 @@ To run one comparable 20-agent suite with the existing GACBS audit script:
 .\scripts\run_gacbs_audit_batch.ps1 -DatasetRoot dataset_sample/movingai/cases/maze-32-32-2/even -AgentCounts 20 -TimeLimitSeconds 60 -Repetitions 3 -OutputDirectory results/movingai-maze-even-20
 ```
 
+For the first cross-map conflict-impact screen (five maps, `even` scenarios,
+8/12/16 agents and four official instances per scale), run:
+
+```powershell
+.\scripts\run_movingai_conflict_screen.ps1 -TimeLimitSeconds 60
+```
+
+It writes one recoverable sub-batch per map plus an aggregate `summary.csv`.
+Pass `-Resume` to continue an interrupted screen. The existing batch script
+also accepts `-MaxInstancesPerAgentCount` when a balanced subset is needed.
+
 Source: [Moving AI MAPF benchmark](https://movingai.com/benchmarks/mapf/index.html)
 and its [map/scenario format documentation](https://movingai.com/benchmarks/formats.html).
 ## Compile

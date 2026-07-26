@@ -7,6 +7,7 @@ param(
     [int]$Repetitions = 1,
     [int[]]$AgentCounts = @(),
     [int]$MaxInstances = 0,
+    [int]$MaxInstancesPerAgentCount = 0,
     [switch]$Resume
 )
 
@@ -17,6 +18,12 @@ if ($TimeLimitSeconds -le 0) {
 }
 if ($MaxInstances -lt 0) {
     throw "MaxInstances must be zero (all cases) or a positive integer."
+}
+if ($MaxInstancesPerAgentCount -lt 0) {
+    throw "MaxInstancesPerAgentCount must be zero (all cases) or a positive integer."
+}
+if ($MaxInstances -gt 0 -and $MaxInstancesPerAgentCount -gt 0) {
+    throw "Use either MaxInstances or MaxInstancesPerAgentCount, not both."
 }
 if ($Repetitions -le 0) {
     throw "Repetitions must be a positive integer."
@@ -52,6 +59,15 @@ if ($AgentCounts.Count -gt 0) {
 }
 if ($MaxInstances -gt 0) {
     $instances = $instances | Select-Object -First $MaxInstances
+}
+if ($MaxInstancesPerAgentCount -gt 0) {
+    $instances = @(
+        $instances | Group-Object {
+            [int](([IO.Path]::GetFileNameWithoutExtension($_.Name) -split '-')[0])
+        } | ForEach-Object {
+            $_.Group | Sort-Object Name | Select-Object -First $MaxInstancesPerAgentCount
+        } | Sort-Object Name
+    )
 }
 if (@($instances).Count -eq 0) {
     throw "No input instances matched the requested AgentCounts filter."
