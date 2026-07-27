@@ -166,22 +166,21 @@ statistics use a deterministic key `(2*time + type, agent1, agent2)` rather
 than the raw storage slot. Diagnostics report the selected conflict's global
 rank, its rank inside the earliest-priority tie, and the size of that tie.
 
-The next shadow-PC stage materializes two GPU-resident
+The shadow-PC stage materializes two GPU-resident
 `ConflictProbeTask` descriptors per retained candidate, one for each CBS
 branch. Each descriptor carries the parent constraint ranges, the inline
 vertex/edge constraint in the correct agent direction, and the current path
 cost as an admissible same-cost bound. A GPU validation pass checks these
-fields, but low-level probe execution is deliberately disabled for now.
-Diagnostics therefore require two materialized tasks per stored candidate,
-zero validation errors, and zero executed tasks. This stage still cannot
-classify conflicts as cardinal, semi-cardinal, or non-cardinal.
+fields before execution.
 
-The shared GPU low-level A* now also supports the probe semantics: it can
-check one inline vertex/edge constraint without appending to a formal
-constraint pool, enforce an optional path-cost upper bound, and avoid writing
-the probe path into the agent-path pool. Probe scheduling remains disabled
-until a separate task batch can be run without competing with ordinary CBS
-child replanning.
+An independent GPU bounded-reachability scheduler then executes the probes in
+batches. Each block owns one task and two private map-sized frontier layers,
+while map, path, and constraint data are shared read-only with GACBS. It checks
+the same vertex, edge, corridor, goal-wait, and inline conflict constraints as
+the low-level search, but never writes an agent path or HL node. The two branch
+results classify every retained candidate as cardinal, semi-cardinal, or
+non-cardinal. This remains shadow mode: the original GACBS conflict is still
+the only formal split input.
 
 ```powershell
 .\build\Release\main.exe `

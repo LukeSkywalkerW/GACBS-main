@@ -12,6 +12,13 @@ enum class ConflictProbeResult : int {
   kInvalid = 3,
 };
 
+enum class ConflictCardinality : int {
+  kUnclassified = -1,
+  kCardinal = 0,
+  kSemiCardinal = 1,
+  kNonCardinal = 2,
+};
+
 // One side of a standard CBS conflict classification probe. The task carries
 // the parent constraint ranges plus one inline vertex/edge constraint. It is
 // deliberately audit-only: materializing it must not create an HL node, append
@@ -38,19 +45,43 @@ struct ConflictProbeTask {
   ConflictProbeResult result;
   int low_level_node_entries;
   int audit_only;
+
+  __device__ bool IsVertexRestricted(int query_time, int x, int y) const {
+    return type == ConflictCandidateType::kVertex && time == query_time &&
+           x1 == x && y1 == y;
+  }
+
+  __device__ bool IsEdgeRestricted(int query_time, int from_x, int from_y,
+                                   int to_x, int to_y) const {
+    return type == ConflictCandidateType::kEdge && time == query_time &&
+           x1 == from_x && y1 == from_y && x2 == to_x && y2 == to_y;
+  }
+
+  __device__ bool IsStopRestricted(int query_time, int x, int y) const {
+    return type == ConflictCandidateType::kVertex && time >= query_time &&
+           x1 == x && y1 == y;
+  }
 };
 
-// Reused for every expanded CT node. The first implementation stage only
-// materializes and validates tasks. A later stage will schedule them on the
-// low-level GPU search without writing paths or high-level search state.
+// Reused for every expanded CT node. Probe tasks run on a dedicated bounded
+// reachability workspace and never write paths or high-level search state.
 struct ConflictProbeTaskPool {
   ConflictProbeTask* tasks;
+  ConflictCardinality* candidate_classifications;
   int capacity;
+  int classification_capacity;
   unsigned int expected_task_count;
   unsigned int task_count;
   unsigned int dropped_task_count;
   unsigned int validation_error_count;
   unsigned int executed_task_count;
+  unsigned int equal_cost_path_count;
+  unsigned int no_equal_cost_path_count;
+  unsigned int invalid_task_count;
+  unsigned int classified_candidate_count;
+  unsigned int cardinal_candidate_count;
+  unsigned int semi_cardinal_candidate_count;
+  unsigned int non_cardinal_candidate_count;
 };
 
 }  // namespace gpu_cbs

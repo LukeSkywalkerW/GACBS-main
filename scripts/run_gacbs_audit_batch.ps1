@@ -227,6 +227,22 @@ foreach ($instance in $instances) {
                 $diagnosticsPath "same_cost_probe_task_validation_errors"
             same_cost_probe_tasks_executed = Get-DiagnosticValue `
                 $diagnosticsPath "same_cost_probe_tasks_executed"
+            same_cost_probe_equal_cost_paths = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_equal_cost_paths"
+            same_cost_probe_no_equal_cost_paths = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_no_equal_cost_paths"
+            same_cost_probe_invalid_tasks = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_invalid_tasks"
+            same_cost_probe_classified_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_classified_candidates"
+            same_cost_probe_classification_coverage = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_classification_coverage"
+            same_cost_probe_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_cardinal_candidates"
+            same_cost_probe_semi_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_semi_cardinal_candidates"
+            same_cost_probe_non_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "same_cost_probe_non_cardinal_candidates"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

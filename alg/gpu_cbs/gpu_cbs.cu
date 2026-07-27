@@ -17,6 +17,7 @@ namespace gpu_cbs {
 constexpr int kConflictCandidatePoolCapacity = 65536;
 constexpr int kConflictProbeTaskPoolCapacity =
     2 * kConflictCandidatePoolCapacity;
+constexpr int kConflictProbeBatchCapacity = 256;
 
 __global__ void SetupRandomSeed(unsigned long long seed, curandState* states) {
   int thread_id = blockIdx.x * blockDim.x + threadIdx.x;
@@ -967,8 +968,14 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
         cpu_resource_usage.vertex_constraint_pool_size,
         cpu_resource_usage.edge_constraint_pool_size,
         cpu_resource_usage.corridor_constraint_pool_size);
-    AuditExactHLConstraintStates(
-        gpu_data, cpu_resource_usage.high_level_node_pool_size);
+    // Candidate screening already performs bounded probes for every retained
+    // conflict. Skip the unrelated post-search full CT duplicate audit in
+    // this mode so its temporary comparison buffers do not compete for the
+    // same diagnostic memory budget.
+    if (!enable_conflict_candidate_enumeration_) {
+      AuditExactHLConstraintStates(
+          gpu_data, cpu_resource_usage.high_level_node_pool_size);
+    }
     CHECK(cudaFree(gpu_resource_usage));
   }
 
@@ -2497,6 +2504,13 @@ __global__ void ResetConflictProbeTaskPool(
       expected_task_count - probe_pool->task_count;
   probe_pool->validation_error_count = 0;
   probe_pool->executed_task_count = 0;
+  probe_pool->equal_cost_path_count = 0;
+  probe_pool->no_equal_cost_path_count = 0;
+  probe_pool->invalid_task_count = 0;
+  probe_pool->classified_candidate_count = 0;
+  probe_pool->cardinal_candidate_count = 0;
+  probe_pool->semi_cardinal_candidate_count = 0;
+  probe_pool->non_cardinal_candidate_count = 0;
 }
 
 __global__ void MaterializeConflictProbeTasks(
@@ -2610,6 +2624,242 @@ __global__ void ValidateConflictProbeTasks(
   }
 }
 
+__device__ void FinishConflictProbeTask(
+    ConflictProbeTask *task, ConflictProbeTaskPool *probe_pool,
+    ConflictProbeResult result, int reachable_state_count) {
+  task->result = result;
+  task->low_level_node_entries = reachable_state_count;
+  atomicAdd(&probe_pool->executed_task_count, 1u);
+  if (result == ConflictProbeResult::kEqualCostPathExists) {
+    atomicAdd(&probe_pool->equal_cost_path_count, 1u);
+  } else if (result == ConflictProbeResult::kNoEqualCostPath) {
+    atomicAdd(&probe_pool->no_equal_cost_path_count, 1u);
+  } else {
+    atomicAdd(&probe_pool->invalid_task_count, 1u);
+  }
+}
+
+// Exact bounded reachability for same-cost classification. Each block owns one
+// probe and two private map-sized frontier layers. This avoids duplicating the
+// ordinary A* heap/hash/node pools and never writes an agent path or HL node.
+__global__ void ExecuteConflictProbeBatch(
+    GPUCBSData *data, ConflictProbeTaskPool *probe_pool,
+    unsigned int task_offset, int batch_task_count, int dimx, int dimy,
+    unsigned char *reachability) {
+  const int local_task_id = blockIdx.x;
+  if (local_task_id >= batch_task_count) return;
+  const unsigned int task_id = task_offset + local_task_id;
+  if (task_id >= probe_pool->task_count) return;
+
+  ConflictProbeTask *task = &probe_pool->tasks[task_id];
+  const int cell_count = dimx * dimy;
+  unsigned char *layer0 =
+      reachability + static_cast<size_t>(local_task_id) * 2 * cell_count;
+  unsigned char *layer1 = layer0 + cell_count;
+  __shared__ int current_layer;
+  __shared__ int next_layer;
+  __shared__ int frontier_nonempty;
+  __shared__ int goal_reached;
+  __shared__ int reachable_state_count;
+  __shared__ int next_layer_state_count;
+
+  for (int cell = threadIdx.x; cell < cell_count; cell += blockDim.x) {
+    layer0[cell] = 0;
+    layer1[cell] = 0;
+  }
+  if (threadIdx.x == 0) {
+    current_layer = 0;
+    next_layer = 1;
+    frontier_nonempty = 1;
+    goal_reached = 0;
+    reachable_state_count = 0;
+    next_layer_state_count = 0;
+
+    if (task->audit_only != 1 || task->max_allowed_cost < 0 ||
+        task->agent_id < 0 ||
+        task->agent_id >= data->agent_list->GetSize()) {
+      FinishConflictProbeTask(task, probe_pool,
+                              ConflictProbeResult::kInvalid, 0);
+      frontier_nonempty = 0;
+    } else {
+      const int start_x = data->agent_list->start_x(task->agent_id);
+      const int start_y = data->agent_list->start_y(task->agent_id);
+      const int goal_x = data->agent_list->goal_x(task->agent_id);
+      const int goal_y = data->agent_list->goal_y(task->agent_id);
+      const int initial_f =
+          abs(goal_x - start_x) + abs(goal_y - start_y);
+      const bool start_restricted =
+          data->vertex_constraints_pool->IsVcRestricted(
+              task->vc_range.l, task->vc_range.r, 0, start_x, start_y) ||
+          data->corridor_constraints_pool->IsRestricted(
+              task->cc_range.l, task->cc_range.r, 0, start_x, start_y) ||
+          task->IsVertexRestricted(0, start_x, start_y);
+      if (!data->env->LocationVaild(start_x, start_y) ||
+          start_restricted || initial_f > task->max_allowed_cost) {
+        FinishConflictProbeTask(
+            task, probe_pool, ConflictProbeResult::kNoEqualCostPath, 0);
+        frontier_nonempty = 0;
+      } else {
+        layer0[data->env->GetID(start_x, start_y)] = 1;
+        reachable_state_count = 1;
+      }
+    }
+  }
+  __syncthreads();
+  if (frontier_nonempty == 0) return;
+
+  const int goal_x = data->agent_list->goal_x(task->agent_id);
+  const int goal_y = data->agent_list->goal_y(task->agent_id);
+  const int goal_id = data->env->GetID(goal_x, goal_y);
+  const int dx[5] = {1, 0, 0, -1, 0};
+  const int dy[5] = {0, 1, -1, 0, 0};
+
+  for (int time = 0; time <= task->max_allowed_cost; ++time) {
+    unsigned char *current = current_layer == 0 ? layer0 : layer1;
+    unsigned char *next = next_layer == 0 ? layer0 : layer1;
+    if (threadIdx.x == 0) {
+      goal_reached =
+          current[goal_id] != 0 &&
+          !data->vertex_constraints_pool->IsStopRestricted(
+              task->vc_range.l, task->vc_range.r, time, goal_x, goal_y) &&
+          !data->corridor_constraints_pool->IsStopRestricted(
+              task->cc_range.l, task->cc_range.r, time, goal_x, goal_y) &&
+          !task->IsStopRestricted(time, goal_x, goal_y);
+    }
+    __syncthreads();
+    if (goal_reached != 0) {
+      if (threadIdx.x == 0) {
+        FinishConflictProbeTask(
+            task, probe_pool,
+            ConflictProbeResult::kEqualCostPathExists,
+            reachable_state_count);
+      }
+      return;
+    }
+    if (time == task->max_allowed_cost) {
+      if (threadIdx.x == 0) {
+        FinishConflictProbeTask(
+            task, probe_pool, ConflictProbeResult::kNoEqualCostPath,
+            reachable_state_count);
+      }
+      return;
+    }
+
+    for (int cell = threadIdx.x; cell < cell_count; cell += blockDim.x) {
+      next[cell] = 0;
+    }
+    if (threadIdx.x == 0) {
+      frontier_nonempty = 0;
+      next_layer_state_count = 0;
+    }
+    __syncthreads();
+
+    const int next_time = time + 1;
+    for (int cell = threadIdx.x; cell < cell_count; cell += blockDim.x) {
+      const int next_x = cell / dimy;
+      const int next_y = cell % dimy;
+      if (!data->env->LocationVaild(next_x, next_y) ||
+          data->vertex_constraints_pool->IsVcRestricted(
+              task->vc_range.l, task->vc_range.r, next_time, next_x,
+              next_y) ||
+          data->corridor_constraints_pool->IsRestricted(
+              task->cc_range.l, task->cc_range.r, next_time, next_x,
+              next_y) ||
+          task->IsVertexRestricted(next_time, next_x, next_y)) {
+        continue;
+      }
+
+      bool reachable = false;
+      for (int direction = 0; direction < 5 && !reachable; ++direction) {
+        const int previous_x = next_x - dx[direction];
+        const int previous_y = next_y - dy[direction];
+        if (!data->env->LocationVaild(previous_x, previous_y)) continue;
+        const int previous_id =
+            data->env->GetID(previous_x, previous_y);
+        if (current[previous_id] == 0) continue;
+        if (data->edge_constraints_pool->IsEcRestricted(
+                task->ec_range.l, task->ec_range.r, time, previous_x,
+                previous_y, next_x, next_y) ||
+            task->IsEdgeRestricted(time, previous_x, previous_y, next_x,
+                                   next_y)) {
+          continue;
+        }
+        reachable = true;
+      }
+      if (reachable) {
+        next[cell] = 1;
+        atomicExch(&frontier_nonempty, 1);
+        atomicAdd(&next_layer_state_count, 1);
+      }
+    }
+    __syncthreads();
+    if (frontier_nonempty == 0) {
+      if (threadIdx.x == 0) {
+        FinishConflictProbeTask(
+            task, probe_pool, ConflictProbeResult::kNoEqualCostPath,
+            reachable_state_count);
+      }
+      return;
+    }
+    if (threadIdx.x == 0) {
+      reachable_state_count += next_layer_state_count;
+      const int old_current_layer = current_layer;
+      current_layer = next_layer;
+      next_layer = old_current_layer;
+    }
+    __syncthreads();
+  }
+}
+
+__global__ void ClassifyConflictProbeCandidates(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count) return;
+
+  const unsigned int first_task_id = 2u * candidate_id;
+  if (first_task_id + 1u >= probe_pool->task_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    if (candidate_id <
+        static_cast<unsigned int>(probe_pool->classification_capacity)) {
+      probe_pool->candidate_classifications[candidate_id] =
+          ConflictCardinality::kUnclassified;
+    }
+    return;
+  }
+
+  const ConflictProbeResult first =
+      probe_pool->tasks[first_task_id].result;
+  const ConflictProbeResult second =
+      probe_pool->tasks[first_task_id + 1u].result;
+  ConflictCardinality classification =
+      ConflictCardinality::kUnclassified;
+  if (first == ConflictProbeResult::kNoEqualCostPath &&
+      second == ConflictProbeResult::kNoEqualCostPath) {
+    classification = ConflictCardinality::kCardinal;
+    atomicAdd(&probe_pool->cardinal_candidate_count, 1u);
+  } else if ((first == ConflictProbeResult::kNoEqualCostPath &&
+              second == ConflictProbeResult::kEqualCostPathExists) ||
+             (first == ConflictProbeResult::kEqualCostPathExists &&
+              second == ConflictProbeResult::kNoEqualCostPath)) {
+    classification = ConflictCardinality::kSemiCardinal;
+    atomicAdd(&probe_pool->semi_cardinal_candidate_count, 1u);
+  } else if (first == ConflictProbeResult::kEqualCostPathExists &&
+             second == ConflictProbeResult::kEqualCostPathExists) {
+    classification = ConflictCardinality::kNonCardinal;
+    atomicAdd(&probe_pool->non_cardinal_candidate_count, 1u);
+  }
+  probe_pool->candidate_classifications[candidate_id] = classification;
+  if (classification != ConflictCardinality::kUnclassified) {
+    atomicAdd(&probe_pool->classified_candidate_count, 1u);
+  }
+}
+
 __global__ void GetSolution(int min_cost_node_id, GPUCBSData *data,
                             int *gpu_path_size, int *gpu_path) {
   int tid = threadIdx.x;
@@ -2717,6 +2967,8 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   ConflictCandidatePool cpu_conflict_candidate_pool{};
   ConflictCandidatePool *gpu_conflict_candidate_pool = nullptr;
   ConflictProbeTask *gpu_conflict_probe_tasks = nullptr;
+  ConflictCardinality *gpu_conflict_probe_classifications = nullptr;
+  unsigned char *gpu_conflict_probe_reachability = nullptr;
   ConflictProbeTaskPool cpu_conflict_probe_task_pool{};
   ConflictProbeTaskPool *gpu_conflict_probe_task_pool = nullptr;
   const int corridor_probe_cell_count = env_.dimx() * env_.dimy();
@@ -2756,14 +3008,33 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         &gpu_conflict_probe_tasks,
         static_cast<size_t>(kConflictProbeTaskPoolCapacity) *
             sizeof(ConflictProbeTask)));
+    CHECK(cudaMalloc(
+        &gpu_conflict_probe_classifications,
+        static_cast<size_t>(kConflictCandidatePoolCapacity) *
+            sizeof(ConflictCardinality)));
+    CHECK(cudaMalloc(
+        &gpu_conflict_probe_reachability,
+        static_cast<size_t>(kConflictProbeBatchCapacity) * 2 *
+            corridor_probe_cell_count * sizeof(unsigned char)));
     cpu_conflict_probe_task_pool.tasks = gpu_conflict_probe_tasks;
+    cpu_conflict_probe_task_pool.candidate_classifications =
+        gpu_conflict_probe_classifications;
     cpu_conflict_probe_task_pool.capacity =
         kConflictProbeTaskPoolCapacity;
+    cpu_conflict_probe_task_pool.classification_capacity =
+        kConflictCandidatePoolCapacity;
     cpu_conflict_probe_task_pool.expected_task_count = 0;
     cpu_conflict_probe_task_pool.task_count = 0;
     cpu_conflict_probe_task_pool.dropped_task_count = 0;
     cpu_conflict_probe_task_pool.validation_error_count = 0;
     cpu_conflict_probe_task_pool.executed_task_count = 0;
+    cpu_conflict_probe_task_pool.equal_cost_path_count = 0;
+    cpu_conflict_probe_task_pool.no_equal_cost_path_count = 0;
+    cpu_conflict_probe_task_pool.invalid_task_count = 0;
+    cpu_conflict_probe_task_pool.classified_candidate_count = 0;
+    cpu_conflict_probe_task_pool.cardinal_candidate_count = 0;
+    cpu_conflict_probe_task_pool.semi_cardinal_candidate_count = 0;
+    cpu_conflict_probe_task_pool.non_cardinal_candidate_count = 0;
     CHECK(cudaMalloc(&gpu_conflict_probe_task_pool,
                      sizeof(ConflictProbeTaskPool)));
     CHECK(cudaMemcpy(gpu_conflict_probe_task_pool,
@@ -2905,6 +3176,27 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                 data, cpu_current_hl_node_id,
                 gpu_conflict_candidate_pool,
                 gpu_conflict_probe_task_pool);
+            for (int task_offset = 0;
+                 task_offset < expected_probe_task_count;
+                 task_offset += kConflictProbeBatchCapacity) {
+              const int batch_task_count = std::min(
+                  kConflictProbeBatchCapacity,
+                  expected_probe_task_count - task_offset);
+              ExecuteConflictProbeBatch<<<batch_task_count,
+                                          kProbeTaskBlockSize>>>(
+                  data, gpu_conflict_probe_task_pool,
+                  static_cast<unsigned int>(task_offset),
+                  batch_task_count, env_.dimx(), env_.dimy(),
+                  gpu_conflict_probe_reachability);
+            }
+            const int classification_block_count =
+                (static_cast<int>(stored_count) +
+                 kProbeTaskBlockSize - 1) /
+                kProbeTaskBlockSize;
+            ClassifyConflictProbeCandidates<<<
+                classification_block_count, kProbeTaskBlockSize>>>(
+                gpu_conflict_candidate_pool,
+                gpu_conflict_probe_task_pool);
           }
           CHECK(cudaMemcpy(&cpu_conflict_probe_task_pool,
                            gpu_conflict_probe_task_pool,
@@ -2933,7 +3225,14 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               cpu_conflict_probe_task_pool.task_count,
               cpu_conflict_probe_task_pool.dropped_task_count,
               cpu_conflict_probe_task_pool.validation_error_count,
-              cpu_conflict_probe_task_pool.executed_task_count);
+              cpu_conflict_probe_task_pool.executed_task_count,
+              cpu_conflict_probe_task_pool.equal_cost_path_count,
+              cpu_conflict_probe_task_pool.no_equal_cost_path_count,
+              cpu_conflict_probe_task_pool.invalid_task_count,
+              cpu_conflict_probe_task_pool.classified_candidate_count,
+              cpu_conflict_probe_task_pool.cardinal_candidate_count,
+              cpu_conflict_probe_task_pool.semi_cardinal_candidate_count,
+              cpu_conflict_probe_task_pool.non_cardinal_candidate_count);
         }
         bool corridor_conflict_accepted = false;
         if (enable_corridor_reasoning_) {
@@ -3126,6 +3425,8 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     CHECK(cudaFree(gpu_corridor_bypass_arrival));
   }
   if (gpu_conflict_candidate_pool != nullptr) {
+    CHECK(cudaFree(gpu_conflict_probe_reachability));
+    CHECK(cudaFree(gpu_conflict_probe_classifications));
     CHECK(cudaFree(gpu_conflict_probe_task_pool));
     CHECK(cudaFree(gpu_conflict_probe_tasks));
     CHECK(cudaFree(gpu_conflict_candidate_pool));

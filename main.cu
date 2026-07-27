@@ -207,6 +207,30 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
           : static_cast<double>(
                 candidate_audit.selected_first_in_priority_tie) /
                 candidate_audit.selected_candidate_present;
+  const double same_cost_probe_classification_coverage =
+      candidate_audit.candidates_total == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.same_cost_probe_classified_candidates) /
+                candidate_audit.candidates_total;
+  const double same_cost_probe_cardinal_ratio =
+      candidate_audit.same_cost_probe_classified_candidates == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.same_cost_probe_cardinal_candidates) /
+                candidate_audit.same_cost_probe_classified_candidates;
+  const double same_cost_probe_semi_cardinal_ratio =
+      candidate_audit.same_cost_probe_classified_candidates == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.same_cost_probe_semi_cardinal_candidates) /
+                candidate_audit.same_cost_probe_classified_candidates;
+  const double same_cost_probe_non_cardinal_ratio =
+      candidate_audit.same_cost_probe_classified_candidates == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.same_cost_probe_non_cardinal_candidates) /
+                candidate_audit.same_cost_probe_classified_candidates;
   out << "  conflict_candidate_enumeration:" << std::endl;
   out << "    enabled: "
       << (candidate_audit.enabled ? "true" : "false") << std::endl;
@@ -283,7 +307,8 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << candidate_audit.selected_rank_bucket_5_to_8 << std::endl;
   out << "      rank_9_plus: "
       << candidate_audit.selected_rank_bucket_9_plus << std::endl;
-  out << "    same_cost_probe_execution_enabled: false" << std::endl;
+  out << "    same_cost_probe_execution_enabled: "
+      << (candidate_audit.enabled ? "true" : "false") << std::endl;
   out << "    same_cost_probe_tasks_expected: "
       << candidate_audit.same_cost_probe_tasks_expected << std::endl;
   out << "    same_cost_probe_tasks_materialized: "
@@ -295,6 +320,31 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << std::endl;
   out << "    same_cost_probe_tasks_executed: "
       << candidate_audit.same_cost_probe_tasks_executed << std::endl;
+  out << "    same_cost_probe_equal_cost_paths: "
+      << candidate_audit.same_cost_probe_equal_cost_paths << std::endl;
+  out << "    same_cost_probe_no_equal_cost_paths: "
+      << candidate_audit.same_cost_probe_no_equal_cost_paths << std::endl;
+  out << "    same_cost_probe_invalid_tasks: "
+      << candidate_audit.same_cost_probe_invalid_tasks << std::endl;
+  out << "    same_cost_probe_classified_candidates: "
+      << candidate_audit.same_cost_probe_classified_candidates
+      << std::endl;
+  out << "    same_cost_probe_classification_coverage: "
+      << same_cost_probe_classification_coverage << std::endl;
+  out << "    same_cost_probe_cardinal_candidates: "
+      << candidate_audit.same_cost_probe_cardinal_candidates << std::endl;
+  out << "    same_cost_probe_semi_cardinal_candidates: "
+      << candidate_audit.same_cost_probe_semi_cardinal_candidates
+      << std::endl;
+  out << "    same_cost_probe_non_cardinal_candidates: "
+      << candidate_audit.same_cost_probe_non_cardinal_candidates
+      << std::endl;
+  out << "    same_cost_probe_cardinal_ratio: "
+      << same_cost_probe_cardinal_ratio << std::endl;
+  out << "    same_cost_probe_semi_cardinal_ratio: "
+      << same_cost_probe_semi_cardinal_ratio << std::endl;
+  out << "    same_cost_probe_non_cardinal_ratio: "
+      << same_cost_probe_non_cardinal_ratio << std::endl;
   out << "    candidate_count_buckets:" << std::endl;
   out << "      zero: " << candidate_audit.nodes_with_zero_candidates
       << std::endl;
@@ -353,6 +403,16 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
         << sample.same_cost_probe_tasks_dropped << std::endl;
     out << "        same_cost_probe_task_validation_errors: "
         << sample.same_cost_probe_task_validation_errors << std::endl;
+    out << "        same_cost_probe_tasks_executed: "
+        << sample.same_cost_probe_tasks_executed << std::endl;
+    out << "        same_cost_probe_classified_candidates: "
+        << sample.same_cost_probe_classified_candidates << std::endl;
+    out << "        same_cost_probe_cardinal_candidates: "
+        << sample.same_cost_probe_cardinal_candidates << std::endl;
+    out << "        same_cost_probe_semi_cardinal_candidates: "
+        << sample.same_cost_probe_semi_cardinal_candidates << std::endl;
+    out << "        same_cost_probe_non_cardinal_candidates: "
+        << sample.same_cost_probe_non_cardinal_candidates << std::endl;
     out << "        overflow: " << (sample.overflow ? "true" : "false")
         << std::endl;
   }

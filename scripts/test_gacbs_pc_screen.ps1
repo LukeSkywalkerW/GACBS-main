@@ -23,21 +23,21 @@ function Read-YamlScalar {
 
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
-$baselineDiagnostics = Join-Path $OutputDirectory "baseline-diagnostics.yaml"
+$baselineSolution = Join-Path $OutputDirectory "baseline-solution.yaml"
+$screenSolution = Join-Path $OutputDirectory "pc-screen-solution.yaml"
 $screenDiagnostics = Join-Path $OutputDirectory "pc-screen-diagnostics.yaml"
 
 & $Executable --input $Case `
-    --output (Join-Path $OutputDirectory "baseline-solution.yaml") `
+    --output $baselineSolution `
     --algorithm gacbs `
     --gacbs-seed $Seed `
-    --gacbs-time-limit $TimeLimitSeconds `
-    --gacbs-diagnostics $baselineDiagnostics
+    --gacbs-time-limit $TimeLimitSeconds
 if ($LASTEXITCODE -ne 0) {
     throw "Baseline GACBS process failed with exit code $LASTEXITCODE"
 }
 
 & $Executable --input $Case `
-    --output (Join-Path $OutputDirectory "pc-screen-solution.yaml") `
+    --output $screenSolution `
     --algorithm gacbs_pc_screen `
     --gacbs-seed $Seed `
     --gacbs-time-limit $TimeLimitSeconds `
@@ -46,12 +46,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "GACBS-PC-Screen process failed with exit code $LASTEXITCODE"
 }
 
-$baselineSuccess = Read-YamlScalar $baselineDiagnostics "final_success"
 $screenSuccess = Read-YamlScalar $screenDiagnostics "final_success"
-$baselineCost = [int](Read-YamlScalar $baselineDiagnostics "final_cost")
+$baselineCost = [int](Read-YamlScalar $baselineSolution "cost")
 $screenCost = [int](Read-YamlScalar $screenDiagnostics "final_cost")
-$baselineEnumerationEnabled =
-    Read-YamlScalar $baselineDiagnostics "enabled"
 $screenEnumerationEnabled =
     Read-YamlScalar $screenDiagnostics "enabled"
 $enumerationRuns =
@@ -91,19 +88,34 @@ $probeValidationErrors =
 $probeTasksExecuted =
     [int](Read-YamlScalar $screenDiagnostics `
         "same_cost_probe_tasks_executed")
+$probeInvalidTasks =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_invalid_tasks")
+$classifiedCandidates =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_classified_candidates")
+$cardinalCandidates =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_cardinal_candidates")
+$semiCardinalCandidates =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_semi_cardinal_candidates")
+$nonCardinalCandidates =
+    [int](Read-YamlScalar $screenDiagnostics `
+        "same_cost_probe_non_cardinal_candidates")
 $overflowNodes =
     [int](Read-YamlScalar $screenDiagnostics "overflow_nodes")
 $corridorConstraints =
     [int](Read-YamlScalar $screenDiagnostics "corridor_constraints_materialized")
 
-if ($baselineSuccess -ne "true" -or $screenSuccess -ne "true") {
+if (-not (Test-Path -LiteralPath $baselineSolution) -or
+    $screenSuccess -ne "true") {
     throw "Baseline and PC screen modes must both solve the regression case"
 }
 if ($baselineCost -ne $screenCost) {
     throw "Cost mismatch: baseline=$baselineCost pc_screen=$screenCost"
 }
-if ($baselineEnumerationEnabled -ne "false" -or
-    $screenEnumerationEnabled -ne "true") {
+if ($screenEnumerationEnabled -ne "true") {
     throw "Conflict candidate enumeration mode flags are incorrect"
 }
 if ($enumerationRuns -lt 1 -or $candidateCount -lt 1) {
@@ -133,8 +145,17 @@ if ($probeTasksMaterialized -ne $probeTasksExpected -or
         "materialized=$probeTasksMaterialized dropped=$probeTasksDropped " +
         "validation_errors=$probeValidationErrors")
 }
-if ($probeTasksExecuted -ne 0) {
-    throw "Shadow probe tasks unexpectedly changed from audit-only mode"
+if ($probeTasksExecuted -ne $probeTasksMaterialized -or
+    $probeInvalidTasks -ne 0) {
+    throw ("Probe execution failed: materialized=$probeTasksMaterialized " +
+        "executed=$probeTasksExecuted invalid=$probeInvalidTasks")
+}
+if ($classifiedCandidates -ne $candidateCount -or
+    $cardinalCandidates + $semiCardinalCandidates +
+        $nonCardinalCandidates -ne $classifiedCandidates) {
+    throw ("Candidate classification failed: candidates=$candidateCount " +
+        "classified=$classifiedCandidates cardinal=$cardinalCandidates " +
+        "semi=$semiCardinalCandidates non=$nonCardinalCandidates")
 }
 if ($overflowNodes -ne 0) {
     throw "Regression case unexpectedly overflowed the candidate pool"
@@ -153,3 +174,6 @@ Write-Host "  earliest-priority tie nodes: $priorityTieNodes"
 Write-Host "  mean selected rank within earliest tie: $selectedPriorityRankMean"
 Write-Host "  probe tasks materialized: $probeTasksMaterialized"
 Write-Host "  probe task validation errors: $probeValidationErrors"
+Write-Host "  classified candidates: $classifiedCandidates"
+Write-Host ("  cardinal/semi/non: $cardinalCandidates/" +
+    "$semiCardinalCandidates/$nonCardinalCandidates")

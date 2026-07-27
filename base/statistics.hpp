@@ -107,6 +107,13 @@ struct GACBSConflictCandidateEnumeration {
   std::uint64_t same_cost_probe_tasks_dropped = 0;
   std::uint64_t same_cost_probe_task_validation_errors = 0;
   std::uint64_t same_cost_probe_tasks_executed = 0;
+  std::uint64_t same_cost_probe_equal_cost_paths = 0;
+  std::uint64_t same_cost_probe_no_equal_cost_paths = 0;
+  std::uint64_t same_cost_probe_invalid_tasks = 0;
+  std::uint64_t same_cost_probe_classified_candidates = 0;
+  std::uint64_t same_cost_probe_cardinal_candidates = 0;
+  std::uint64_t same_cost_probe_semi_cardinal_candidates = 0;
+  std::uint64_t same_cost_probe_non_cardinal_candidates = 0;
   std::uint64_t candidate_count_bucket_2_to_4 = 0;
   std::uint64_t candidate_count_bucket_5_to_8 = 0;
   std::uint64_t candidate_count_bucket_9_to_16 = 0;
@@ -133,6 +140,11 @@ struct GACBSConflictCandidateSample {
   std::uint64_t same_cost_probe_tasks_materialized = 0;
   std::uint64_t same_cost_probe_tasks_dropped = 0;
   std::uint64_t same_cost_probe_task_validation_errors = 0;
+  std::uint64_t same_cost_probe_tasks_executed = 0;
+  std::uint64_t same_cost_probe_classified_candidates = 0;
+  std::uint64_t same_cost_probe_cardinal_candidates = 0;
+  std::uint64_t same_cost_probe_semi_cardinal_candidates = 0;
+  std::uint64_t same_cost_probe_non_cardinal_candidates = 0;
 };
 
 class Statistics {
@@ -395,7 +407,14 @@ class Statistics {
       std::uint64_t same_cost_probe_tasks_materialized,
       std::uint64_t same_cost_probe_tasks_dropped,
       std::uint64_t same_cost_probe_task_validation_errors,
-      std::uint64_t same_cost_probe_tasks_executed) {
+      std::uint64_t same_cost_probe_tasks_executed,
+      std::uint64_t same_cost_probe_equal_cost_paths,
+      std::uint64_t same_cost_probe_no_equal_cost_paths,
+      std::uint64_t same_cost_probe_invalid_tasks,
+      std::uint64_t same_cost_probe_classified_candidates,
+      std::uint64_t same_cost_probe_cardinal_candidates,
+      std::uint64_t same_cost_probe_semi_cardinal_candidates,
+      std::uint64_t same_cost_probe_non_cardinal_candidates) {
     GACBSConflictCandidateEnumeration& audit =
         gacbs_conflict_candidate_enumeration_;
     ++audit.enumeration_runs;
@@ -446,6 +465,20 @@ class Statistics {
         same_cost_probe_task_validation_errors;
     audit.same_cost_probe_tasks_executed +=
         same_cost_probe_tasks_executed;
+    audit.same_cost_probe_equal_cost_paths +=
+        same_cost_probe_equal_cost_paths;
+    audit.same_cost_probe_no_equal_cost_paths +=
+        same_cost_probe_no_equal_cost_paths;
+    audit.same_cost_probe_invalid_tasks +=
+        same_cost_probe_invalid_tasks;
+    audit.same_cost_probe_classified_candidates +=
+        same_cost_probe_classified_candidates;
+    audit.same_cost_probe_cardinal_candidates +=
+        same_cost_probe_cardinal_candidates;
+    audit.same_cost_probe_semi_cardinal_candidates +=
+        same_cost_probe_semi_cardinal_candidates;
+    audit.same_cost_probe_non_cardinal_candidates +=
+        same_cost_probe_non_cardinal_candidates;
     if (candidates_before_selected_priority == 0) {
       ++audit.selected_at_earliest_priority;
     }
@@ -506,7 +539,12 @@ class Statistics {
               same_cost_probe_tasks_expected,
               same_cost_probe_tasks_materialized,
               same_cost_probe_tasks_dropped,
-              same_cost_probe_task_validation_errors});
+              same_cost_probe_task_validation_errors,
+              same_cost_probe_tasks_executed,
+              same_cost_probe_classified_candidates,
+              same_cost_probe_cardinal_candidates,
+              same_cost_probe_semi_cardinal_candidates,
+              same_cost_probe_non_cardinal_candidates});
     }
   }
 

@@ -153,6 +153,21 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
     $probeExecuted = [int64](($Rows | ForEach-Object {
         Convert-ToInt64 $_.same_cost_probe_tasks_executed
     } | Measure-Object -Sum).Sum)
+    $probeInvalid = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_invalid_tasks
+    } | Measure-Object -Sum).Sum)
+    $probeClassified = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_classified_candidates
+    } | Measure-Object -Sum).Sum)
+    $probeCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_cardinal_candidates
+    } | Measure-Object -Sum).Sum)
+    $probeSemiCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_semi_cardinal_candidates
+    } | Measure-Object -Sum).Sum)
+    $probeNonCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.same_cost_probe_non_cardinal_candidates
+    } | Measure-Object -Sum).Sum)
     $earliestWeighted = Get-WeightedRatioSum $Rows `
         "selected_at_earliest_priority_ratio" "selected_candidate_checks"
     $maxCandidates = [int64](($Rows | ForEach-Object {
@@ -217,6 +232,19 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
         same_cost_probe_tasks_dropped = $probeDropped
         same_cost_probe_task_validation_errors = $probeValidationErrors
         same_cost_probe_tasks_executed = $probeExecuted
+        same_cost_probe_invalid_tasks = $probeInvalid
+        same_cost_probe_classified_candidates = $probeClassified
+        same_cost_probe_classification_coverage = Round-Metric (
+            Divide-OrZero $probeClassified $candidates)
+        same_cost_probe_cardinal_candidates = $probeCardinal
+        same_cost_probe_semi_cardinal_candidates = $probeSemiCardinal
+        same_cost_probe_non_cardinal_candidates = $probeNonCardinal
+        same_cost_probe_cardinal_ratio = Round-Metric (
+            Divide-OrZero $probeCardinal $probeClassified)
+        same_cost_probe_semi_cardinal_ratio = Round-Metric (
+            Divide-OrZero $probeSemiCardinal $probeClassified)
+        same_cost_probe_non_cardinal_ratio = Round-Metric (
+            Divide-OrZero $probeNonCardinal $probeClassified)
         overflow_nodes = $overflowNodes
         dropped_candidates = $droppedCandidates
     }
@@ -314,6 +342,11 @@ $report = @(
     "- Same-cost probe tasks materialized: $($o.same_cost_probe_tasks_materialized)",
     "- Same-cost probe task validation errors: $($o.same_cost_probe_task_validation_errors)",
     "- Same-cost probe tasks executed: $($o.same_cost_probe_tasks_executed)",
+    "- Same-cost probe invalid tasks: $($o.same_cost_probe_invalid_tasks)",
+    "- Classified candidate coverage: $([Math]::Round(100 * $o.same_cost_probe_classification_coverage, 2))%",
+    "- Cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_cardinal_ratio, 2))%",
+    "- Semi-cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_semi_cardinal_ratio, 2))%",
+    "- Non-cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_non_cardinal_ratio, 2))%",
     "- Candidate pool overflow nodes: $($o.overflow_nodes)",
     "- Dropped candidates: $($o.dropped_candidates)",
     "",
