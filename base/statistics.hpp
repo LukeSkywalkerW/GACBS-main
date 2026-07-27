@@ -73,6 +73,7 @@ struct GACBSCorridorReasoningSample {
 
 struct GACBSConflictCandidateEnumeration {
   bool enabled = false;
+  bool prioritization_enabled = false;
   std::uint64_t pool_capacity = 0;
   std::uint64_t enumeration_runs = 0;
   std::uint64_t candidates_total = 0;
@@ -114,6 +115,17 @@ struct GACBSConflictCandidateEnumeration {
   std::uint64_t same_cost_probe_cardinal_candidates = 0;
   std::uint64_t same_cost_probe_semi_cardinal_candidates = 0;
   std::uint64_t same_cost_probe_non_cardinal_candidates = 0;
+  std::uint64_t pc_selection_decisions = 0;
+  std::uint64_t pc_selection_applied = 0;
+  std::uint64_t pc_selection_differs_from_original = 0;
+  std::uint64_t pc_class_upgrades = 0;
+  std::uint64_t pc_upgrades_to_cardinal = 0;
+  std::uint64_t original_selected_cardinal = 0;
+  std::uint64_t original_selected_semi_cardinal = 0;
+  std::uint64_t original_selected_non_cardinal = 0;
+  std::uint64_t best_candidate_cardinal = 0;
+  std::uint64_t best_candidate_semi_cardinal = 0;
+  std::uint64_t best_candidate_non_cardinal = 0;
   std::uint64_t candidate_count_bucket_2_to_4 = 0;
   std::uint64_t candidate_count_bucket_5_to_8 = 0;
   std::uint64_t candidate_count_bucket_9_to_16 = 0;
@@ -145,6 +157,13 @@ struct GACBSConflictCandidateSample {
   std::uint64_t same_cost_probe_cardinal_candidates = 0;
   std::uint64_t same_cost_probe_semi_cardinal_candidates = 0;
   std::uint64_t same_cost_probe_non_cardinal_candidates = 0;
+  int original_selected_classification = -1;
+  int best_candidate_classification = -1;
+  int best_candidate_time = -1;
+  bool best_candidate_is_vertex = false;
+  bool pc_selection_decision_valid = false;
+  bool pc_selection_differs_from_original = false;
+  bool pc_selection_applied = false;
 };
 
 class Statistics {
@@ -388,8 +407,11 @@ class Statistics {
     high_level_conflict_impact_samples_ = samples;
   }
   void SetGACBSConflictCandidateEnumerationEnabled(
-      bool enabled, std::uint64_t pool_capacity) {
+      bool enabled, std::uint64_t pool_capacity,
+      bool prioritization_enabled = false) {
     gacbs_conflict_candidate_enumeration_.enabled = enabled;
+    gacbs_conflict_candidate_enumeration_.prioritization_enabled =
+        enabled && prioritization_enabled;
     gacbs_conflict_candidate_enumeration_.pool_capacity =
         enabled ? pool_capacity : 0;
   }
@@ -414,7 +436,14 @@ class Statistics {
       std::uint64_t same_cost_probe_classified_candidates,
       std::uint64_t same_cost_probe_cardinal_candidates,
       std::uint64_t same_cost_probe_semi_cardinal_candidates,
-      std::uint64_t same_cost_probe_non_cardinal_candidates) {
+      std::uint64_t same_cost_probe_non_cardinal_candidates,
+      int original_selected_classification,
+      int best_candidate_classification,
+      int best_candidate_time,
+      bool best_candidate_is_vertex,
+      bool pc_selection_decision_valid,
+      bool pc_selection_differs_from_original,
+      bool pc_selection_applied) {
     GACBSConflictCandidateEnumeration& audit =
         gacbs_conflict_candidate_enumeration_;
     ++audit.enumeration_runs;
@@ -479,6 +508,38 @@ class Statistics {
         same_cost_probe_semi_cardinal_candidates;
     audit.same_cost_probe_non_cardinal_candidates +=
         same_cost_probe_non_cardinal_candidates;
+    if (pc_selection_decision_valid) {
+      ++audit.pc_selection_decisions;
+      if (original_selected_classification == 0) {
+        ++audit.original_selected_cardinal;
+      } else if (original_selected_classification == 1) {
+        ++audit.original_selected_semi_cardinal;
+      } else if (original_selected_classification == 2) {
+        ++audit.original_selected_non_cardinal;
+      }
+      if (best_candidate_classification == 0) {
+        ++audit.best_candidate_cardinal;
+      } else if (best_candidate_classification == 1) {
+        ++audit.best_candidate_semi_cardinal;
+      } else if (best_candidate_classification == 2) {
+        ++audit.best_candidate_non_cardinal;
+      }
+      if (pc_selection_differs_from_original) {
+        ++audit.pc_selection_differs_from_original;
+      }
+      if (best_candidate_classification >= 0 &&
+          original_selected_classification >= 0 &&
+          best_candidate_classification <
+              original_selected_classification) {
+        ++audit.pc_class_upgrades;
+        if (best_candidate_classification == 0) {
+          ++audit.pc_upgrades_to_cardinal;
+        }
+      }
+    }
+    if (pc_selection_applied) {
+      ++audit.pc_selection_applied;
+    }
     if (candidates_before_selected_priority == 0) {
       ++audit.selected_at_earliest_priority;
     }
@@ -544,7 +605,14 @@ class Statistics {
               same_cost_probe_classified_candidates,
               same_cost_probe_cardinal_candidates,
               same_cost_probe_semi_cardinal_candidates,
-              same_cost_probe_non_cardinal_candidates});
+              same_cost_probe_non_cardinal_candidates,
+              original_selected_classification,
+              best_candidate_classification,
+              best_candidate_time,
+              best_candidate_is_vertex,
+              pc_selection_decision_valid,
+              pc_selection_differs_from_original,
+              pc_selection_applied});
     }
   }
 

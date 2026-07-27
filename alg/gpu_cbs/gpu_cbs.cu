@@ -870,7 +870,8 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
       enable_conflict_candidate_enumeration_,
       enable_conflict_candidate_enumeration_
           ? kConflictCandidatePoolCapacity
-          : 0);
+          : 0,
+      enable_conflict_prioritization_);
 
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
@@ -2511,6 +2512,17 @@ __global__ void ResetConflictProbeTaskPool(
   probe_pool->cardinal_candidate_count = 0;
   probe_pool->semi_cardinal_candidate_count = 0;
   probe_pool->non_cardinal_candidate_count = 0;
+  probe_pool->best_candidate_key = ~0ULL;
+  probe_pool->best_candidate_index = 0xFFFFFFFFu;
+  probe_pool->original_selected_classification =
+      static_cast<int>(ConflictCardinality::kUnclassified);
+  probe_pool->best_candidate_classification =
+      static_cast<int>(ConflictCardinality::kUnclassified);
+  probe_pool->best_candidate_time = -1;
+  probe_pool->best_candidate_is_vertex = 0;
+  probe_pool->selection_decision_valid = 0;
+  probe_pool->selection_differs_from_original = 0;
+  probe_pool->selection_applied = 0;
 }
 
 __global__ void MaterializeConflictProbeTasks(
@@ -2860,6 +2872,123 @@ __global__ void ClassifyConflictProbeCandidates(
   }
 }
 
+__device__ unsigned long long ConflictCandidatePriorityKey(
+    const ConflictCandidate &candidate,
+    ConflictCardinality classification) {
+  // Lexicographic order: cardinality, time, vertex before edge, agent IDs.
+  // Agent IDs already use 16-bit packing in the original conflict detector.
+  const unsigned long long classification_key =
+      static_cast<unsigned long long>(classification);
+  const unsigned long long time_key =
+      static_cast<unsigned long long>(candidate.time);
+  const unsigned long long type_key =
+      candidate.type == ConflictCandidateType::kVertex ? 0ULL : 1ULL;
+  return (classification_key << 53) | (time_key << 33) |
+         (type_key << 32) |
+         (static_cast<unsigned long long>(candidate.agent1) << 16) |
+         static_cast<unsigned long long>(candidate.agent2);
+}
+
+__global__ void ReduceBestConflictCandidateKey(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[candidate_id];
+  if (classification == ConflictCardinality::kUnclassified) return;
+  const ConflictCandidate candidate =
+      candidate_pool->candidates[candidate_id];
+  const unsigned long long key =
+      ConflictCandidatePriorityKey(candidate, classification);
+  atomicMin(&probe_pool->best_candidate_key, key);
+}
+
+__global__ void FinalizeBestConflictCandidate(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[candidate_id];
+  if (candidate_id == candidate_pool->selected_storage_index) {
+    probe_pool->original_selected_classification =
+        static_cast<int>(classification);
+  }
+  if (classification == ConflictCardinality::kUnclassified) return;
+  const unsigned long long key = ConflictCandidatePriorityKey(
+      candidate_pool->candidates[candidate_id], classification);
+  if (key == probe_pool->best_candidate_key) {
+    atomicMin(&probe_pool->best_candidate_index, candidate_id);
+  }
+}
+
+__global__ void ApplyBestConflictCandidate(
+    GPUCBSData *data, const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool, bool apply_prioritization) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  const unsigned int best_index = probe_pool->best_candidate_index;
+  const unsigned int selected_index =
+      candidate_pool->selected_storage_index;
+  const bool complete =
+      candidate_pool->total_count == stored_candidate_count &&
+      probe_pool->classified_candidate_count == stored_candidate_count &&
+      probe_pool->invalid_task_count == 0 &&
+      probe_pool->validation_error_count == 0;
+  if (!complete || candidate_pool->selected_candidate_present == 0 ||
+      selected_index >= stored_candidate_count ||
+      best_index >= stored_candidate_count) {
+    return;
+  }
+
+  const ConflictCandidate candidate =
+      candidate_pool->candidates[best_index];
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[best_index];
+  probe_pool->best_candidate_classification =
+      static_cast<int>(classification);
+  probe_pool->best_candidate_time = candidate.time;
+  probe_pool->best_candidate_is_vertex =
+      candidate.type == ConflictCandidateType::kVertex ? 1 : 0;
+  probe_pool->selection_decision_valid = 1;
+  probe_pool->selection_differs_from_original =
+      best_index == selected_index ? 0 : 1;
+  if (!apply_prioritization) return;
+  probe_pool->selection_applied = 1;
+  if (best_index == selected_index) return;
+
+  data->conflict[0] = candidate.agent1;
+  data->conflict[1] = candidate.agent2;
+  data->conflict[2] = candidate.time;
+  data->conflict[3] = candidate.x1;
+  data->conflict[4] = candidate.y1;
+  data->conflict[5] = candidate.x2;
+  data->conflict[6] = candidate.y2;
+  data->conflict_state =
+      candidate.type == ConflictCandidateType::kVertex
+          ? ConflictState::kVertexConflict
+          : ConflictState::kEdgeConflict;
+}
+
 __global__ void GetSolution(int min_cost_node_id, GPUCBSData *data,
                             int *gpu_path_size, int *gpu_path) {
   int tid = threadIdx.x;
@@ -3035,6 +3164,17 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     cpu_conflict_probe_task_pool.cardinal_candidate_count = 0;
     cpu_conflict_probe_task_pool.semi_cardinal_candidate_count = 0;
     cpu_conflict_probe_task_pool.non_cardinal_candidate_count = 0;
+    cpu_conflict_probe_task_pool.best_candidate_key = ~0ULL;
+    cpu_conflict_probe_task_pool.best_candidate_index = 0xFFFFFFFFu;
+    cpu_conflict_probe_task_pool.original_selected_classification =
+        static_cast<int>(ConflictCardinality::kUnclassified);
+    cpu_conflict_probe_task_pool.best_candidate_classification =
+        static_cast<int>(ConflictCardinality::kUnclassified);
+    cpu_conflict_probe_task_pool.best_candidate_time = -1;
+    cpu_conflict_probe_task_pool.best_candidate_is_vertex = 0;
+    cpu_conflict_probe_task_pool.selection_decision_valid = 0;
+    cpu_conflict_probe_task_pool.selection_differs_from_original = 0;
+    cpu_conflict_probe_task_pool.selection_applied = 0;
     CHECK(cudaMalloc(&gpu_conflict_probe_task_pool,
                      sizeof(ConflictProbeTaskPool)));
     CHECK(cudaMemcpy(gpu_conflict_probe_task_pool,
@@ -3197,6 +3337,18 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                 classification_block_count, kProbeTaskBlockSize>>>(
                 gpu_conflict_candidate_pool,
                 gpu_conflict_probe_task_pool);
+            ReduceBestConflictCandidateKey<<<
+                classification_block_count, kProbeTaskBlockSize>>>(
+                gpu_conflict_candidate_pool,
+                gpu_conflict_probe_task_pool);
+            FinalizeBestConflictCandidate<<<
+                classification_block_count, kProbeTaskBlockSize>>>(
+                gpu_conflict_candidate_pool,
+                gpu_conflict_probe_task_pool);
+            ApplyBestConflictCandidate<<<1, 1>>>(
+                data, gpu_conflict_candidate_pool,
+                gpu_conflict_probe_task_pool,
+                enable_conflict_prioritization_);
           }
           CHECK(cudaMemcpy(&cpu_conflict_probe_task_pool,
                            gpu_conflict_probe_task_pool,
@@ -3232,7 +3384,25 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               cpu_conflict_probe_task_pool.classified_candidate_count,
               cpu_conflict_probe_task_pool.cardinal_candidate_count,
               cpu_conflict_probe_task_pool.semi_cardinal_candidate_count,
-              cpu_conflict_probe_task_pool.non_cardinal_candidate_count);
+              cpu_conflict_probe_task_pool.non_cardinal_candidate_count,
+              cpu_conflict_probe_task_pool
+                  .original_selected_classification,
+              cpu_conflict_probe_task_pool
+                  .best_candidate_classification,
+              cpu_conflict_probe_task_pool.best_candidate_time,
+              cpu_conflict_probe_task_pool.best_candidate_is_vertex != 0,
+              cpu_conflict_probe_task_pool.selection_decision_valid != 0,
+              cpu_conflict_probe_task_pool
+                      .selection_differs_from_original != 0,
+              cpu_conflict_probe_task_pool.selection_applied != 0);
+          if (cpu_conflict_probe_task_pool.selection_applied != 0) {
+            cpu_first_conflict_time =
+                2 * cpu_conflict_probe_task_pool.best_candidate_time +
+                (cpu_conflict_probe_task_pool
+                         .best_candidate_is_vertex != 0
+                     ? 0
+                     : 1);
+          }
         }
         bool corridor_conflict_accepted = false;
         if (enable_corridor_reasoning_) {

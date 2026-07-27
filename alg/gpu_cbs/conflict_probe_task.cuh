@@ -82,6 +82,15 @@ struct ConflictProbeTaskPool {
   unsigned int cardinal_candidate_count;
   unsigned int semi_cardinal_candidate_count;
   unsigned int non_cardinal_candidate_count;
+  unsigned long long best_candidate_key;
+  unsigned int best_candidate_index;
+  int original_selected_classification;
+  int best_candidate_classification;
+  int best_candidate_time;
+  int best_candidate_is_vertex;
+  int selection_decision_valid;
+  int selection_differs_from_original;
+  int selection_applied;
 };
 
 }  // namespace gpu_cbs

@@ -95,6 +95,9 @@ The executable supports these algorithms:
 - `gacbs_pc_screen`: enumerates all standard vertex/edge conflict candidates
   into a GPU-resident pool and exports diagnostics, while retaining the
   original GACBS selected conflict and split.
+- `gacbs_pc`: classifies the GPU-resident candidates with bounded same-cost
+  probes and replaces the original conflict with the best candidate under
+  cardinal, semi-cardinal, non-cardinal, time, type, and agent-ID order.
 - `gacbs_corridor`: GACBS with GPU-native standard corridor reasoning.
 - `gacbs_corridor_screen`: runs the same GPU corridor detection and
   safe-interval validation but deliberately keeps the original vertex/edge
@@ -182,6 +185,14 @@ results classify every retained candidate as cardinal, semi-cardinal, or
 non-cardinal. This remains shadow mode: the original GACBS conflict is still
 the only formal split input.
 
+The production `gacbs_pc` mode uses the same enumeration and probe pipeline,
+then performs a GPU reduction with deterministic priority
+`cardinal > semi-cardinal > non-cardinal`, followed by earlier time, vertex
+before edge, and agent IDs. When the best candidate is already the original
+conflict, its original agent order is preserved to avoid changing child
+scheduling. If the candidate pool overflows or any probe is invalid, the
+original conflict remains the safe fallback.
+
 ```powershell
 .\build\Release\main.exe `
   --input .\dataset_sample\movingai\cases\random-32-32-20\even\16-02.yaml `
@@ -191,6 +202,9 @@ the only formal split input.
   --gacbs-time-limit 60 `
   --gacbs-diagnostics .\pc-screen-diagnostics.yaml
 ```
+
+Enable actual conflict prioritization by changing the algorithm to
+`gacbs_pc`.
 
 Run the synthetic multi-candidate regression with:
 

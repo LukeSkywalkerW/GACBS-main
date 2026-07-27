@@ -1,6 +1,9 @@
 param(
     [switch]$Fresh,
-    [ValidateSet("gacbs", "cbs", "ecbs", "cbs_ta", "ecbs_ta", "sipp", "simple_cbs", "cbsh2", "cbsh2_sipp", "cbsh2_basic")]
+    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
+        "gacbs_corridor_screen", "gacbs_corridor", "cbs", "ecbs",
+        "cbs_ta", "ecbs_ta", "sipp", "simple_cbs", "cbsh2",
+        "cbsh2_sipp", "cbsh2_basic")]
     [string]$Algorithm = "gacbs",
     [double]$Suboptimality = 1.5,
     [UInt64]$MaxTaskAssignments = 1000000000,

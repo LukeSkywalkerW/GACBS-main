@@ -26,6 +26,8 @@ New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 $baselineSolution = Join-Path $OutputDirectory "baseline-solution.yaml"
 $screenSolution = Join-Path $OutputDirectory "pc-screen-solution.yaml"
 $screenDiagnostics = Join-Path $OutputDirectory "pc-screen-diagnostics.yaml"
+$pcSolution = Join-Path $OutputDirectory "pc-solution.yaml"
+$pcDiagnostics = Join-Path $OutputDirectory "pc-diagnostics.yaml"
 
 & $Executable --input $Case `
     --output $baselineSolution `
@@ -46,9 +48,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "GACBS-PC-Screen process failed with exit code $LASTEXITCODE"
 }
 
+& $Executable --input $Case `
+    --output $pcSolution `
+    --algorithm gacbs_pc `
+    --gacbs-seed $Seed `
+    --gacbs-time-limit $TimeLimitSeconds `
+    --gacbs-diagnostics $pcDiagnostics
+if ($LASTEXITCODE -ne 0) {
+    throw "GACBS-PC process failed with exit code $LASTEXITCODE"
+}
+
 $screenSuccess = Read-YamlScalar $screenDiagnostics "final_success"
 $baselineCost = [int](Read-YamlScalar $baselineSolution "cost")
 $screenCost = [int](Read-YamlScalar $screenDiagnostics "final_cost")
+$pcSuccess = Read-YamlScalar $pcDiagnostics "final_success"
+$pcCost = [int](Read-YamlScalar $pcDiagnostics "final_cost")
 $screenEnumerationEnabled =
     Read-YamlScalar $screenDiagnostics "enabled"
 $enumerationRuns =
@@ -107,13 +121,31 @@ $overflowNodes =
     [int](Read-YamlScalar $screenDiagnostics "overflow_nodes")
 $corridorConstraints =
     [int](Read-YamlScalar $screenDiagnostics "corridor_constraints_materialized")
+$screenPrioritization =
+    Read-YamlScalar $screenDiagnostics "pc_prioritization_enabled"
+$screenSelectionApplied =
+    [int](Read-YamlScalar $screenDiagnostics "pc_selection_applied")
+$pcPrioritization =
+    Read-YamlScalar $pcDiagnostics "pc_prioritization_enabled"
+$pcSelectionDecisions =
+    [int](Read-YamlScalar $pcDiagnostics "pc_selection_decisions")
+$pcSelectionApplied =
+    [int](Read-YamlScalar $pcDiagnostics "pc_selection_applied")
+$pcProbeInvalidTasks =
+    [int](Read-YamlScalar $pcDiagnostics "same_cost_probe_invalid_tasks")
+$pcClassifiedCandidates =
+    [int](Read-YamlScalar $pcDiagnostics `
+        "same_cost_probe_classified_candidates")
+$pcCandidateCount =
+    [int](Read-YamlScalar $pcDiagnostics "candidates_total")
 
 if (-not (Test-Path -LiteralPath $baselineSolution) -or
-    $screenSuccess -ne "true") {
-    throw "Baseline and PC screen modes must both solve the regression case"
+    $screenSuccess -ne "true" -or $pcSuccess -ne "true") {
+    throw "Baseline, PC screen, and PC modes must solve the regression case"
 }
-if ($baselineCost -ne $screenCost) {
-    throw "Cost mismatch: baseline=$baselineCost pc_screen=$screenCost"
+if ($baselineCost -ne $screenCost -or $baselineCost -ne $pcCost) {
+    throw ("Cost mismatch: baseline=$baselineCost pc_screen=$screenCost " +
+        "pc=$pcCost")
 }
 if ($screenEnumerationEnabled -ne "true") {
     throw "Conflict candidate enumeration mode flags are incorrect"
@@ -163,8 +195,25 @@ if ($overflowNodes -ne 0) {
 if ($corridorConstraints -ne 0) {
     throw "PC screen mode must not materialize corridor constraints"
 }
+if ($screenPrioritization -ne "false" -or
+    $screenSelectionApplied -ne 0) {
+    throw "PC screen mode unexpectedly applied conflict prioritization"
+}
+if ($pcPrioritization -ne "true" -or
+    $pcSelectionDecisions -lt 1 -or
+    $pcSelectionApplied -ne $pcSelectionDecisions) {
+    throw ("PC mode did not apply every valid selection decision: " +
+        "enabled=$pcPrioritization decisions=$pcSelectionDecisions " +
+        "applied=$pcSelectionApplied")
+}
+if ($pcProbeInvalidTasks -ne 0 -or
+    $pcClassifiedCandidates -ne $pcCandidateCount) {
+    throw ("PC mode classification coverage failed: candidates=" +
+        "$pcCandidateCount classified=$pcClassifiedCandidates " +
+        "invalid=$pcProbeInvalidTasks")
+}
 
-Write-Host "GACBS-PC-Screen regression passed."
+Write-Host "GACBS-PC regression passed."
 Write-Host "  optimal cost: $screenCost"
 Write-Host "  enumeration runs: $enumerationRuns"
 Write-Host "  candidates: $candidateCount"
@@ -177,3 +226,4 @@ Write-Host "  probe task validation errors: $probeValidationErrors"
 Write-Host "  classified candidates: $classifiedCandidates"
 Write-Host ("  cardinal/semi/non: $cardinalCandidates/" +
     "$semiCardinalCandidates/$nonCardinalCandidates")
+Write-Host "  PC selection decisions applied: $pcSelectionApplied"

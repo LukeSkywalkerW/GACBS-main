@@ -2,8 +2,8 @@ param(
     [string]$DatasetRoot = "dataset_sample/room-64-64-8",
     [string]$OutputDirectory = "results/gacbs-audit",
     [string]$Executable = "build/Release/main.exe",
-    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_corridor_screen",
-        "gacbs_corridor")]
+    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
+        "gacbs_corridor_screen", "gacbs_corridor")]
     [string]$Algorithm = "gacbs",
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
@@ -243,6 +243,30 @@ foreach ($instance in $instances) {
                 $diagnosticsPath "same_cost_probe_semi_cardinal_candidates"
             same_cost_probe_non_cardinal_candidates = Get-DiagnosticValue `
                 $diagnosticsPath "same_cost_probe_non_cardinal_candidates"
+            pc_prioritization_enabled = Get-DiagnosticValue `
+                $diagnosticsPath "pc_prioritization_enabled"
+            pc_selection_decisions = Get-DiagnosticValue `
+                $diagnosticsPath "pc_selection_decisions"
+            pc_selection_applied = Get-DiagnosticValue `
+                $diagnosticsPath "pc_selection_applied"
+            pc_selection_differs_from_original = Get-DiagnosticValue `
+                $diagnosticsPath "pc_selection_differs_from_original"
+            pc_class_upgrades = Get-DiagnosticValue `
+                $diagnosticsPath "pc_class_upgrades"
+            pc_upgrades_to_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "pc_upgrades_to_cardinal"
+            original_selected_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "original_selected_cardinal"
+            original_selected_semi_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "original_selected_semi_cardinal"
+            original_selected_non_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "original_selected_non_cardinal"
+            best_candidate_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "best_candidate_cardinal"
+            best_candidate_semi_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "best_candidate_semi_cardinal"
+            best_candidate_non_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "best_candidate_non_cardinal"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

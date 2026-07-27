@@ -47,6 +47,12 @@ class Solver {
       alg_ = std::make_shared<gpu_cbs::GPUCBS>(
           env, collect_gacbs_diagnostics, gacbs_random_seed,
           gacbs_time_limit_seconds, false, false, true);
+    } else if (key == "gacbs_pc" || key == "gpu_cbs_pc" ||
+               key == "gacbs_p") {
+      alg_name_ = "GACBS-PC";
+      alg_ = std::make_shared<gpu_cbs::GPUCBS>(
+          env, collect_gacbs_diagnostics, gacbs_random_seed,
+          gacbs_time_limit_seconds, false, false, true, true);
     } else if (key == "gacbs_corridor" || key == "gpu_cbs_corridor" ||
                key == "gacbs_c") {
       alg_name_ = "GACBS-Corridor";

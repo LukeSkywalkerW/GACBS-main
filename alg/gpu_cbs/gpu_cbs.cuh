@@ -18,7 +18,8 @@ class GPUCBS : public BaseAlgorithm {
                   double time_limit_seconds = -1.0,
                   bool enable_corridor_reasoning = false,
                   bool enable_corridor_pruning = false,
-                  bool enable_conflict_candidate_enumeration = false)
+                  bool enable_conflict_candidate_enumeration = false,
+                  bool enable_conflict_prioritization = false)
       : env_(environment),
         collect_diagnostics_(collect_diagnostics),
         random_seed_(random_seed),
@@ -26,7 +27,9 @@ class GPUCBS : public BaseAlgorithm {
         enable_corridor_reasoning_(enable_corridor_reasoning),
         enable_corridor_pruning_(enable_corridor_pruning),
         enable_conflict_candidate_enumeration_(
-            enable_conflict_candidate_enumeration) {};
+            enable_conflict_candidate_enumeration),
+        enable_conflict_prioritization_(
+            enable_conflict_prioritization) {};
 
   bool Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution);
@@ -47,6 +50,7 @@ class GPUCBS : public BaseAlgorithm {
   const bool enable_corridor_reasoning_;
   const bool enable_corridor_pruning_;
   const bool enable_conflict_candidate_enumeration_;
+  const bool enable_conflict_prioritization_;
 
 };
 };

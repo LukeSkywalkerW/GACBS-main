@@ -231,9 +231,29 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
           : static_cast<double>(
                 candidate_audit.same_cost_probe_non_cardinal_candidates) /
                 candidate_audit.same_cost_probe_classified_candidates;
+  const double pc_selection_change_ratio =
+      candidate_audit.pc_selection_decisions == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.pc_selection_differs_from_original) /
+                candidate_audit.pc_selection_decisions;
+  const double pc_class_upgrade_ratio =
+      candidate_audit.pc_selection_decisions == 0
+          ? 0.0
+          : static_cast<double>(candidate_audit.pc_class_upgrades) /
+                candidate_audit.pc_selection_decisions;
+  const auto conflict_class_name = [](int classification) {
+    if (classification == 0) return "cardinal";
+    if (classification == 1) return "semi_cardinal";
+    if (classification == 2) return "non_cardinal";
+    return "unclassified";
+  };
   out << "  conflict_candidate_enumeration:" << std::endl;
   out << "    enabled: "
       << (candidate_audit.enabled ? "true" : "false") << std::endl;
+  out << "    pc_prioritization_enabled: "
+      << (candidate_audit.prioritization_enabled ? "true" : "false")
+      << std::endl;
   out << "    pool_capacity: " << candidate_audit.pool_capacity
       << std::endl;
   out << "    enumeration_runs: " << candidate_audit.enumeration_runs
@@ -345,6 +365,32 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << same_cost_probe_semi_cardinal_ratio << std::endl;
   out << "    same_cost_probe_non_cardinal_ratio: "
       << same_cost_probe_non_cardinal_ratio << std::endl;
+  out << "    pc_selection_decisions: "
+      << candidate_audit.pc_selection_decisions << std::endl;
+  out << "    pc_selection_applied: "
+      << candidate_audit.pc_selection_applied << std::endl;
+  out << "    pc_selection_differs_from_original: "
+      << candidate_audit.pc_selection_differs_from_original << std::endl;
+  out << "    pc_selection_change_ratio: "
+      << pc_selection_change_ratio << std::endl;
+  out << "    pc_class_upgrades: "
+      << candidate_audit.pc_class_upgrades << std::endl;
+  out << "    pc_class_upgrade_ratio: "
+      << pc_class_upgrade_ratio << std::endl;
+  out << "    pc_upgrades_to_cardinal: "
+      << candidate_audit.pc_upgrades_to_cardinal << std::endl;
+  out << "    original_selected_cardinal: "
+      << candidate_audit.original_selected_cardinal << std::endl;
+  out << "    original_selected_semi_cardinal: "
+      << candidate_audit.original_selected_semi_cardinal << std::endl;
+  out << "    original_selected_non_cardinal: "
+      << candidate_audit.original_selected_non_cardinal << std::endl;
+  out << "    best_candidate_cardinal: "
+      << candidate_audit.best_candidate_cardinal << std::endl;
+  out << "    best_candidate_semi_cardinal: "
+      << candidate_audit.best_candidate_semi_cardinal << std::endl;
+  out << "    best_candidate_non_cardinal: "
+      << candidate_audit.best_candidate_non_cardinal << std::endl;
   out << "    candidate_count_buckets:" << std::endl;
   out << "      zero: " << candidate_audit.nodes_with_zero_candidates
       << std::endl;
@@ -413,6 +459,28 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
         << sample.same_cost_probe_semi_cardinal_candidates << std::endl;
     out << "        same_cost_probe_non_cardinal_candidates: "
         << sample.same_cost_probe_non_cardinal_candidates << std::endl;
+    out << "        original_selected_classification: "
+        << conflict_class_name(sample.original_selected_classification)
+        << std::endl;
+    out << "        best_candidate_classification: "
+        << conflict_class_name(sample.best_candidate_classification)
+        << std::endl;
+    out << "        best_candidate_time: "
+        << sample.best_candidate_time << std::endl;
+    out << "        best_candidate_type: "
+        << (sample.best_candidate_time < 0
+                ? "unclassified"
+                : (sample.best_candidate_is_vertex ? "vertex" : "edge"))
+        << std::endl;
+    out << "        pc_selection_decision_valid: "
+        << (sample.pc_selection_decision_valid ? "true" : "false")
+        << std::endl;
+    out << "        pc_selection_differs_from_original: "
+        << (sample.pc_selection_differs_from_original ? "true" : "false")
+        << std::endl;
+    out << "        pc_selection_applied: "
+        << (sample.pc_selection_applied ? "true" : "false")
+        << std::endl;
     out << "        overflow: " << (sample.overflow ? "true" : "false")
         << std::endl;
   }
@@ -641,7 +709,7 @@ int main(int argc, char* argv[]) {
       "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
       "GACBS soft time limit in seconds; checked between GPU batches")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
-      "algorithm: gacbs, gacbs_pc_screen, gacbs_corridor_screen, "
+      "algorithm: gacbs, gacbs_pc_screen, gacbs_pc, gacbs_corridor_screen, "
       "gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
       "cbsh2, cbsh2_sipp, cbsh2_basic")(
       "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
@@ -833,7 +901,7 @@ int main(int argc, char* argv[]) {
                 gacbs_time_limit);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
-              << ". Supported algorithms: gacbs, gacbs_pc_screen, "
+              << ". Supported algorithms: gacbs, gacbs_pc_screen, gacbs_pc, "
                  "gacbs_corridor_screen, gacbs_corridor, cbs, ecbs, "
                  "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, "
                  "cbsh2_basic"
@@ -843,11 +911,13 @@ int main(int argc, char* argv[]) {
   alg_name = solver.algorithm_name();
   const bool is_gacbs =
       alg_name == "GACBS" || alg_name == "GACBS-PC-Screen" ||
+      alg_name == "GACBS-PC" ||
       alg_name == "GACBS-Corridor-Screen" ||
       alg_name == "GACBS-Corridor";
   if (!gacbs_diagnostics_file.empty() && !is_gacbs) {
     std::cerr << "--gacbs-diagnostics requires algorithm gacbs, "
-                 "gacbs_pc_screen, gacbs_corridor_screen, or gacbs_corridor"
+                 "gacbs_pc_screen, gacbs_pc, gacbs_corridor_screen, or "
+                 "gacbs_corridor"
               << std::endl;
     return 1;
   }
@@ -856,8 +926,8 @@ int main(int argc, char* argv[]) {
   if (!is_gacbs &&
       (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
     std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm "
-                 "gacbs, gacbs_pc_screen, gacbs_corridor_screen, or "
-                 "gacbs_corridor"
+                 "gacbs, gacbs_pc_screen, gacbs_pc, "
+                 "gacbs_corridor_screen, or gacbs_corridor"
               << std::endl;
     return 1;
   }

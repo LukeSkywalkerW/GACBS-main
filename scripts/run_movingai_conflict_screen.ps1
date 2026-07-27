@@ -2,8 +2,8 @@ param(
     [string]$DatasetRoot = "dataset_sample/movingai/cases",
     [string]$OutputDirectory = "results/gacbs-impact-movingai-even-screen",
     [string]$Executable = "build/Release/main.exe",
-    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_corridor_screen",
-        "gacbs_corridor")]
+    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
+        "gacbs_corridor_screen", "gacbs_corridor")]
     [string]$Algorithm = "gacbs",
     [ValidateSet("even", "random")]
     [string]$ScenarioType = "even",

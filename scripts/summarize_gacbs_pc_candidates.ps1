@@ -168,6 +168,39 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
     $probeNonCardinal = [int64](($Rows | ForEach-Object {
         Convert-ToInt64 $_.same_cost_probe_non_cardinal_candidates
     } | Measure-Object -Sum).Sum)
+    $pcSelectionDecisions = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.pc_selection_decisions
+    } | Measure-Object -Sum).Sum)
+    $pcSelectionApplied = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.pc_selection_applied
+    } | Measure-Object -Sum).Sum)
+    $pcSelectionChanged = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.pc_selection_differs_from_original
+    } | Measure-Object -Sum).Sum)
+    $pcClassUpgrades = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.pc_class_upgrades
+    } | Measure-Object -Sum).Sum)
+    $pcUpgradesToCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.pc_upgrades_to_cardinal
+    } | Measure-Object -Sum).Sum)
+    $originalCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.original_selected_cardinal
+    } | Measure-Object -Sum).Sum)
+    $originalSemiCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.original_selected_semi_cardinal
+    } | Measure-Object -Sum).Sum)
+    $originalNonCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.original_selected_non_cardinal
+    } | Measure-Object -Sum).Sum)
+    $bestCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.best_candidate_cardinal
+    } | Measure-Object -Sum).Sum)
+    $bestSemiCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.best_candidate_semi_cardinal
+    } | Measure-Object -Sum).Sum)
+    $bestNonCardinal = [int64](($Rows | ForEach-Object {
+        Convert-ToInt64 $_.best_candidate_non_cardinal
+    } | Measure-Object -Sum).Sum)
     $earliestWeighted = Get-WeightedRatioSum $Rows `
         "selected_at_earliest_priority_ratio" "selected_candidate_checks"
     $maxCandidates = [int64](($Rows | ForEach-Object {
@@ -245,6 +278,21 @@ function Measure-CandidateGroup($Rows, [string]$GroupLabel) {
             Divide-OrZero $probeSemiCardinal $probeClassified)
         same_cost_probe_non_cardinal_ratio = Round-Metric (
             Divide-OrZero $probeNonCardinal $probeClassified)
+        pc_selection_decisions = $pcSelectionDecisions
+        pc_selection_applied = $pcSelectionApplied
+        pc_selection_differs_from_original = $pcSelectionChanged
+        pc_selection_change_ratio = Round-Metric (
+            Divide-OrZero $pcSelectionChanged $pcSelectionDecisions)
+        pc_class_upgrades = $pcClassUpgrades
+        pc_class_upgrade_ratio = Round-Metric (
+            Divide-OrZero $pcClassUpgrades $pcSelectionDecisions)
+        pc_upgrades_to_cardinal = $pcUpgradesToCardinal
+        original_selected_cardinal = $originalCardinal
+        original_selected_semi_cardinal = $originalSemiCardinal
+        original_selected_non_cardinal = $originalNonCardinal
+        best_candidate_cardinal = $bestCardinal
+        best_candidate_semi_cardinal = $bestSemiCardinal
+        best_candidate_non_cardinal = $bestNonCardinal
         overflow_nodes = $overflowNodes
         dropped_candidates = $droppedCandidates
     }
@@ -347,6 +395,10 @@ $report = @(
     "- Cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_cardinal_ratio, 2))%",
     "- Semi-cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_semi_cardinal_ratio, 2))%",
     "- Non-cardinal candidate ratio: $([Math]::Round(100 * $o.same_cost_probe_non_cardinal_ratio, 2))%",
+    "- PC selection decisions: $($o.pc_selection_decisions)",
+    "- PC selection change ratio: $([Math]::Round(100 * $o.pc_selection_change_ratio, 2))%",
+    "- PC class upgrade ratio: $([Math]::Round(100 * $o.pc_class_upgrade_ratio, 2))%",
+    "- PC upgrades to cardinal: $($o.pc_upgrades_to_cardinal)",
     "- Candidate pool overflow nodes: $($o.overflow_nodes)",
     "- Dropped candidates: $($o.dropped_candidates)",
     "",
