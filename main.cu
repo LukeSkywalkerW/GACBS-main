@@ -18,6 +18,10 @@
 #include "solver.hpp"
 #include "env/utils.hpp"
 
+namespace {
+constexpr int kMaximumGACBSCorridorTopK = 16;
+}
+
 void GPUMemoryLimitSetting() {
   int device = 0;
   cudaSetDevice(device);
@@ -242,6 +246,73 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
           ? 0.0
           : static_cast<double>(candidate_audit.pc_class_upgrades) /
                 candidate_audit.pc_selection_decisions;
+  const double joint_nodes_with_geometry_ratio =
+      candidate_audit.joint_nodes_evaluated == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.joint_nodes_with_geometric_candidates) /
+                candidate_audit.joint_nodes_evaluated;
+  const double joint_selection_change_ratio =
+      candidate_audit.joint_selection_decisions == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.joint_selection_differs_from_pc) /
+                candidate_audit.joint_selection_decisions;
+  const double joint_selected_geometry_ratio =
+      candidate_audit.joint_selection_decisions == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.joint_selected_geometric_candidates) /
+                candidate_audit.joint_selection_decisions;
+  const double joint_safe_interval_conversion_ratio =
+      candidate_audit.joint_selected_geometry_validations == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit
+                    .joint_selected_safe_interval_candidates) /
+                candidate_audit.joint_selected_geometry_validations;
+  const double joint_corridor_acceptance_ratio =
+      candidate_audit.joint_selected_geometry_validations == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.joint_selected_corridor_accepted) /
+                candidate_audit.joint_selected_geometry_validations;
+  const double corridor_topk_acceptance_ratio =
+      candidate_audit.corridor_topk_candidates_validated == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.corridor_topk_accepted_candidates) /
+                candidate_audit.corridor_topk_candidates_validated;
+  const double corridor_topk_node_acceptance_ratio =
+      candidate_audit.corridor_topk_nodes_evaluated == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.corridor_topk_nodes_with_acceptance) /
+                candidate_audit.corridor_topk_nodes_evaluated;
+  const double corridor_topk_selected_rank_mean =
+      candidate_audit.corridor_topk_nodes_with_acceptance == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.corridor_topk_selected_rank_sum) /
+                candidate_audit.corridor_topk_nodes_with_acceptance;
+  const double corridor_topk_effective_k_mean =
+      candidate_audit.corridor_topk_nodes_evaluated == 0
+          ? 0.0
+          : static_cast<double>(
+                candidate_audit.corridor_topk_effective_k_sum) /
+                candidate_audit.corridor_topk_nodes_evaluated;
+  const bool baseline_feature_activity_zero =
+      candidate_audit.enumeration_runs == 0 &&
+      candidate_audit.same_cost_probe_tasks_executed == 0 &&
+      candidate_audit.pc_selection_applied == 0 &&
+      candidate_audit.joint_nodes_evaluated == 0 &&
+      candidate_audit.corridor_topk_nodes_evaluated == 0 &&
+      stats.corridor_reasoning_attempt_count() == 0 &&
+      stats.high_level_corridor_conflict_count() == 0;
+  const bool baseline_path_verified =
+      candidate_audit.legacy_gacbs_baseline &&
+      candidate_audit.baseline_feature_flags_clear &&
+      baseline_feature_activity_zero;
   const auto conflict_class_name = [](int classification) {
     if (classification == 0) return "cardinal";
     if (classification == 1) return "semi_cardinal";
@@ -254,6 +325,27 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
   out << "    pc_prioritization_enabled: "
       << (candidate_audit.prioritization_enabled ? "true" : "false")
       << std::endl;
+  out << "    joint_selection_enabled: "
+      << (candidate_audit.joint_selection_enabled ? "true" : "false")
+      << std::endl;
+  out << "    corridor_topk_enabled: "
+      << (candidate_audit.corridor_topk_enabled ? "true" : "false")
+      << std::endl;
+  out << "    corridor_topk_policy: "
+      << candidate_audit.corridor_topk_policy << std::endl;
+  out << "    legacy_gacbs_baseline: "
+      << (candidate_audit.legacy_gacbs_baseline ? "true" : "false")
+      << std::endl;
+  out << "    baseline_feature_flags_clear: "
+      << (candidate_audit.baseline_feature_flags_clear ? "true" : "false")
+      << std::endl;
+  out << "    baseline_feature_activity_zero: "
+      << (baseline_feature_activity_zero ? "true" : "false")
+      << std::endl;
+  out << "    baseline_path_verified: "
+      << (baseline_path_verified ? "true" : "false") << std::endl;
+  out << "    corridor_topk_requested: "
+      << candidate_audit.corridor_topk_requested << std::endl;
   out << "    pool_capacity: " << candidate_audit.pool_capacity
       << std::endl;
   out << "    enumeration_runs: " << candidate_audit.enumeration_runs
@@ -391,6 +483,113 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
       << candidate_audit.best_candidate_semi_cardinal << std::endl;
   out << "    best_candidate_non_cardinal: "
       << candidate_audit.best_candidate_non_cardinal << std::endl;
+  out << "    joint_nodes_evaluated: "
+      << candidate_audit.joint_nodes_evaluated << std::endl;
+  out << "    joint_geometric_candidates: "
+      << candidate_audit.joint_geometric_candidates << std::endl;
+  out << "    joint_nodes_with_geometric_candidates: "
+      << candidate_audit.joint_nodes_with_geometric_candidates
+      << std::endl;
+  out << "    joint_nodes_with_geometry_ratio: "
+      << joint_nodes_with_geometry_ratio << std::endl;
+  out << "    joint_geometric_cardinal_candidates: "
+      << candidate_audit.joint_geometric_cardinal_candidates
+      << std::endl;
+  out << "    joint_geometric_semi_cardinal_candidates: "
+      << candidate_audit.joint_geometric_semi_cardinal_candidates
+      << std::endl;
+  out << "    joint_geometric_non_cardinal_candidates: "
+      << candidate_audit.joint_geometric_non_cardinal_candidates
+      << std::endl;
+  out << "    joint_selection_decisions: "
+      << candidate_audit.joint_selection_decisions << std::endl;
+  out << "    joint_selection_applied: "
+      << candidate_audit.joint_selection_applied << std::endl;
+  out << "    joint_selection_differs_from_pc: "
+      << candidate_audit.joint_selection_differs_from_pc << std::endl;
+  out << "    joint_selection_change_ratio: "
+      << joint_selection_change_ratio << std::endl;
+  out << "    joint_selected_geometric_candidates: "
+      << candidate_audit.joint_selected_geometric_candidates
+      << std::endl;
+  out << "    joint_selected_geometry_ratio: "
+      << joint_selected_geometry_ratio << std::endl;
+  out << "    joint_selected_geometry_validations: "
+      << candidate_audit.joint_selected_geometry_validations
+      << std::endl;
+  out << "    joint_selected_safe_interval_candidates: "
+      << candidate_audit.joint_selected_safe_interval_candidates
+      << std::endl;
+  out << "    joint_safe_interval_conversion_ratio: "
+      << joint_safe_interval_conversion_ratio << std::endl;
+  out << "    joint_selected_corridor_accepted: "
+      << candidate_audit.joint_selected_corridor_accepted << std::endl;
+  out << "    joint_corridor_acceptance_ratio: "
+      << joint_corridor_acceptance_ratio << std::endl;
+  out << "    joint_selected_geometry_standard_fallbacks: "
+      << candidate_audit.joint_selected_geometry_standard_fallbacks
+      << std::endl;
+  out << "    joint_selected_cardinal: "
+      << candidate_audit.joint_selected_cardinal << std::endl;
+  out << "    joint_selected_semi_cardinal: "
+      << candidate_audit.joint_selected_semi_cardinal << std::endl;
+  out << "    joint_selected_non_cardinal: "
+      << candidate_audit.joint_selected_non_cardinal << std::endl;
+  out << "    corridor_topk_nodes_evaluated: "
+      << candidate_audit.corridor_topk_nodes_evaluated << std::endl;
+  out << "    corridor_topk_candidates_ranked: "
+      << candidate_audit.corridor_topk_candidates_ranked << std::endl;
+  out << "    corridor_topk_candidates_selected: "
+      << candidate_audit.corridor_topk_candidates_selected << std::endl;
+  out << "    corridor_topk_adaptive_candidates_skipped: "
+      << candidate_audit.corridor_topk_adaptive_candidates_skipped
+      << std::endl;
+  out << "    corridor_topk_adaptive_nodes_truncated: "
+      << candidate_audit.corridor_topk_adaptive_nodes_truncated
+      << std::endl;
+  out << "    corridor_topk_budget_candidates_skipped: "
+      << candidate_audit.corridor_topk_budget_candidates_skipped
+      << std::endl;
+  out << "    corridor_topk_budget_nodes_truncated: "
+      << candidate_audit.corridor_topk_budget_nodes_truncated
+      << std::endl;
+  out << "    corridor_topk_marginal_candidates_skipped: "
+      << candidate_audit.corridor_topk_marginal_candidates_skipped
+      << std::endl;
+  out << "    corridor_topk_marginal_nodes_truncated: "
+      << candidate_audit.corridor_topk_marginal_nodes_truncated
+      << std::endl;
+  out << "    corridor_topk_effective_k_mean: "
+      << corridor_topk_effective_k_mean << std::endl;
+  out << "    corridor_topk_effective_k_max: "
+      << candidate_audit.corridor_topk_effective_k_max << std::endl;
+  out << "    corridor_topk_candidates_validated: "
+      << candidate_audit.corridor_topk_candidates_validated << std::endl;
+  out << "    corridor_topk_safe_candidates: "
+      << candidate_audit.corridor_topk_safe_candidates << std::endl;
+  out << "    corridor_topk_accepted_candidates: "
+      << candidate_audit.corridor_topk_accepted_candidates << std::endl;
+  out << "    corridor_topk_acceptance_ratio: "
+      << corridor_topk_acceptance_ratio << std::endl;
+  out << "    corridor_topk_nodes_with_acceptance: "
+      << candidate_audit.corridor_topk_nodes_with_acceptance << std::endl;
+  out << "    corridor_topk_selected_standard: "
+      << candidate_audit.corridor_topk_selected_standard << std::endl;
+  out << "    corridor_topk_selected_start_inside: "
+      << candidate_audit.corridor_topk_selected_start_inside << std::endl;
+  out << "    corridor_topk_selected_pseudo: "
+      << candidate_audit.corridor_topk_selected_pseudo << std::endl;
+  out << "    corridor_topk_node_acceptance_ratio: "
+      << corridor_topk_node_acceptance_ratio << std::endl;
+  out << "    corridor_topk_standard_fallbacks: "
+      << candidate_audit.corridor_topk_standard_fallbacks << std::endl;
+  out << "    corridor_topk_selection_differs_from_pc: "
+      << candidate_audit.corridor_topk_selection_differs_from_pc
+      << std::endl;
+  out << "    corridor_topk_selected_rank_mean: "
+      << corridor_topk_selected_rank_mean << std::endl;
+  out << "    corridor_topk_selected_rank_max: "
+      << candidate_audit.corridor_topk_selected_rank_max << std::endl;
   out << "    candidate_count_buckets:" << std::endl;
   out << "      zero: " << candidate_audit.nodes_with_zero_candidates
       << std::endl;
@@ -480,6 +679,48 @@ bool WriteGacbsDiagnostics(const std::string& output_file, bool final_success,
         << std::endl;
     out << "        pc_selection_applied: "
         << (sample.pc_selection_applied ? "true" : "false")
+        << std::endl;
+    out << "        joint_geometric_candidate_count: "
+        << sample.joint_geometric_candidate_count << std::endl;
+    out << "        joint_geometric_cardinal_count: "
+        << sample.joint_geometric_cardinal_count << std::endl;
+    out << "        joint_geometric_semi_cardinal_count: "
+        << sample.joint_geometric_semi_cardinal_count << std::endl;
+    out << "        joint_geometric_non_cardinal_count: "
+        << sample.joint_geometric_non_cardinal_count << std::endl;
+    out << "        joint_best_candidate_classification: "
+        << conflict_class_name(
+               sample.joint_best_candidate_classification)
+        << std::endl;
+    out << "        joint_best_candidate_time: "
+        << sample.joint_best_candidate_time << std::endl;
+    out << "        joint_best_candidate_type: "
+        << (sample.joint_best_candidate_time < 0
+                ? "unclassified"
+                : (sample.joint_best_candidate_is_vertex
+                       ? "vertex"
+                       : "edge"))
+        << std::endl;
+    out << "        joint_selection_decision_valid: "
+        << (sample.joint_selection_decision_valid ? "true" : "false")
+        << std::endl;
+    out << "        joint_selection_differs_from_pc: "
+        << (sample.joint_selection_differs_from_pc ? "true" : "false")
+        << std::endl;
+    out << "        joint_selected_geometric_candidate: "
+        << (sample.joint_selected_geometric_candidate ? "true" : "false")
+        << std::endl;
+    out << "        joint_selection_applied: "
+        << (sample.joint_selection_applied ? "true" : "false")
+        << std::endl;
+    out << "        joint_safe_interval_candidate: "
+        << (sample.joint_safe_interval_candidate ? "true" : "false")
+        << std::endl;
+    out << "        joint_corridor_accepted: "
+        << (sample.joint_corridor_accepted ? "true" : "false")
+        << std::endl;
+    out << "        joint_standard_fallback: "
+        << (sample.joint_standard_fallback ? "true" : "false")
         << std::endl;
     out << "        overflow: " << (sample.overflow ? "true" : "false")
         << std::endl;
@@ -681,6 +922,8 @@ int main(int argc, char* argv[]) {
   std::string alg_name = "gacbs";
   unsigned long long gacbs_seed = 1ULL;
   double gacbs_time_limit = -1.0;
+  int gacbs_corridor_top_k = 4;
+  std::string gacbs_corridor_topk_policy = "adaptive";
   float suboptimality = 1.5f;
   size_t max_task_assignments = 1000000000u;
   std::string cbsh2_heuristics;
@@ -708,10 +951,23 @@ int main(int argc, char* argv[]) {
       "fixed GACBS random seed for reproducible runs")(
       "gacbs-time-limit", po::value<double>(&gacbs_time_limit),
       "GACBS soft time limit in seconds; checked between GPU batches")(
+      "gacbs-corridor-top-k",
+      po::value<int>(&gacbs_corridor_top_k)->default_value(4),
+      "number of same-PC-class corridor candidates validated in parallel "
+      "(1-16; gacbs_pc_corridor_topk only)")(
+      "gacbs-corridor-topk-policy",
+      po::value<std::string>(&gacbs_corridor_topk_policy)
+          ->default_value("adaptive"),
+      "corridor Top-K truncation policy: fixed or adaptive "
+      "(gacbs_pc_corridor_topk only)")(
       "algorithm,a", po::value<std::string>(&alg_name)->default_value("gacbs"),
       "algorithm: gacbs, gacbs_pc_screen, gacbs_pc, gacbs_corridor_screen, "
-      "gacbs_corridor, cbs, ecbs, cbs_ta, ecbs_ta, sipp, simple_cbs, "
-      "cbsh2, cbsh2_sipp, cbsh2_basic")(
+      "gacbs_corridor[_experimental], gacbs_pc_corridor[_experimental], "
+      "gacbs_pc_corridor_joint[_experimental], "
+      "gacbs_corridor_verified, gacbs_pc_corridor_verified, "
+      "gacbs_pc_corridor_topk, gacbs_pc_corridor_topk_experimental, cbs, "
+      "ecbs, cbs_ta, ecbs_ta, sipp, cpu_cbs, cbsh2, cbsh2_sipp, "
+      "cbsh2_basic")(
       "suboptimality,w", po::value<float>(&suboptimality)->default_value(1.5f),
       "suboptimality bound for ECBS/ECBS-TA")(
       "max-task-assignments", po::value<size_t>(&max_task_assignments)
@@ -776,6 +1032,44 @@ int main(int argc, char* argv[]) {
     std::cerr << "gacbs-time-limit must be > 0" << std::endl;
     return 1;
   }
+  if (gacbs_corridor_top_k < 1 ||
+      gacbs_corridor_top_k > kMaximumGACBSCorridorTopK) {
+    std::cerr << "gacbs-corridor-top-k must be between 1 and "
+              << kMaximumGACBSCorridorTopK << std::endl;
+    return 1;
+  }
+  if (!ValidateChoice("gacbs-corridor-topk-policy",
+                      gacbs_corridor_topk_policy,
+                      {"fixed", "adaptive"})) {
+    return 1;
+  }
+
+  std::string normalized_algorithm = alg_name;
+  std::transform(normalized_algorithm.begin(), normalized_algorithm.end(),
+                 normalized_algorithm.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  std::replace(normalized_algorithm.begin(), normalized_algorithm.end(),
+               '-', '_');
+  const bool is_topk_algorithm =
+      normalized_algorithm == "gacbs_pc_corridor_topk" ||
+      normalized_algorithm == "gpu_cbs_pc_corridor_topk" ||
+      normalized_algorithm == "gacbs_topk" ||
+      normalized_algorithm == "gacbs_pc_corridor_topk_experimental" ||
+      normalized_algorithm == "gpu_cbs_pc_corridor_topk_experimental" ||
+      normalized_algorithm == "gacbs_topk_experimental";
+  const bool topk_policy_was_explicit =
+      vm.count("gacbs-corridor-topk-policy") != 0u &&
+      !vm["gacbs-corridor-topk-policy"].defaulted();
+  if (topk_policy_was_explicit && !is_topk_algorithm) {
+    std::cerr << "--gacbs-corridor-topk-policy requires algorithm "
+                 "gacbs_pc_corridor_topk[_experimental]"
+              << std::endl;
+    return 1;
+  }
+  const gpu_cbs::CorridorTopKPolicy corridor_topk_policy =
+      gacbs_corridor_topk_policy == "fixed"
+          ? gpu_cbs::CorridorTopKPolicy::kFixed
+          : gpu_cbs::CorridorTopKPolicy::kAdaptive;
 
   if (vm.count("cbsh2-heuristics") != 0u &&
       !ValidateChoice("cbsh2-heuristics", cbsh2_heuristics,
@@ -898,12 +1192,19 @@ int main(int argc, char* argv[]) {
   const Environment env(dimx, dimy, obstacles);
   Solver solver(env, alg_name, suboptimality, max_task_assignments,
                 cbsh2_options, !gacbs_diagnostics_file.empty(), gacbs_seed,
-                gacbs_time_limit);
+                gacbs_time_limit, gacbs_corridor_top_k,
+                corridor_topk_policy);
   if (!solver.init_succ()) {
     std::cerr << "Unknown algorithm: " << alg_name
               << ". Supported algorithms: gacbs, gacbs_pc_screen, gacbs_pc, "
-                 "gacbs_corridor_screen, gacbs_corridor, cbs, ecbs, "
-                 "cbs_ta, ecbs_ta, sipp, simple_cbs, cbsh2, cbsh2_sipp, "
+                 "gacbs_corridor_screen, gacbs_corridor, "
+                 "gacbs_corridor_experimental, gacbs_pc_corridor, "
+                 "gacbs_pc_corridor_experimental, gacbs_pc_corridor_joint, "
+                 "gacbs_pc_corridor_joint_experimental, "
+                 "gacbs_corridor_verified, gacbs_pc_corridor_verified, "
+                 "gacbs_pc_corridor_topk, "
+                 "gacbs_pc_corridor_topk_experimental, cbs, ecbs, "
+                 "cbs_ta, ecbs_ta, sipp, cpu_cbs, cbsh2, cbsh2_sipp, "
                  "cbsh2_basic"
               << std::endl;
     return 1;
@@ -913,11 +1214,23 @@ int main(int argc, char* argv[]) {
       alg_name == "GACBS" || alg_name == "GACBS-PC-Screen" ||
       alg_name == "GACBS-PC" ||
       alg_name == "GACBS-Corridor-Screen" ||
-      alg_name == "GACBS-Corridor";
+      alg_name == "GACBS-Corridor" ||
+      alg_name == "GACBS-Corridor-Experimental" ||
+      alg_name == "GACBS-PC-Corridor" ||
+      alg_name == "GACBS-PC-Corridor-Experimental" ||
+      alg_name == "GACBS-PC-Corridor-Joint" ||
+      alg_name == "GACBS-PC-Corridor-Joint-Experimental" ||
+      alg_name == "GACBS-Corridor-Verified" ||
+      alg_name == "GACBS-PC-Corridor-Verified" ||
+      alg_name == "GACBS-PC-Corridor-TopK" ||
+      alg_name == "GACBS-PC-Corridor-TopK-Experimental";
   if (!gacbs_diagnostics_file.empty() && !is_gacbs) {
     std::cerr << "--gacbs-diagnostics requires algorithm gacbs, "
-                 "gacbs_pc_screen, gacbs_pc, gacbs_corridor_screen, or "
-                 "gacbs_corridor"
+                 "gacbs_pc_screen, gacbs_pc, gacbs_corridor_screen, "
+                 "gacbs_corridor, gacbs_pc_corridor, or "
+                 "gacbs_pc_corridor_joint, gacbs_corridor_verified, "
+                 "gacbs_pc_corridor_verified, gacbs_pc_corridor_topk, or "
+                 "gacbs_pc_corridor_topk_experimental"
               << std::endl;
     return 1;
   }
@@ -927,7 +1240,10 @@ int main(int argc, char* argv[]) {
       (gacbs_seed_was_explicit || vm.count("gacbs-time-limit") != 0u)) {
     std::cerr << "--gacbs-seed and --gacbs-time-limit require algorithm "
                  "gacbs, gacbs_pc_screen, gacbs_pc, "
-                 "gacbs_corridor_screen, or gacbs_corridor"
+                 "gacbs_corridor_screen, gacbs_corridor, "
+                 "gacbs_pc_corridor, gacbs_pc_corridor_joint, "
+                 "gacbs_corridor_verified, gacbs_pc_corridor_verified, or "
+                 "gacbs_pc_corridor_topk[_experimental]"
               << std::endl;
     return 1;
   }
@@ -982,7 +1298,7 @@ int main(int argc, char* argv[]) {
     out << "  cost: " << final_cost << std::endl;
     out << "  makespan: " << final_makespan << std::endl;
     out << "  runtime: " << timer.ElapsedSeconds() << std::endl;
-    if (is_gacbs) {
+    if (is_gacbs || alg_name == "CPUCBS") {
       out << "  Part1: " << Statistics::GetInstance().initialize_time()
           << std::endl;
       out << "  Part2: " << Statistics::GetInstance().conflict_time()

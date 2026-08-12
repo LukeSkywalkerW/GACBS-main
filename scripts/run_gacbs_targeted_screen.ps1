@@ -4,11 +4,20 @@ param(
         "experiments/gacbs_corridor_positive_phase_a.csv",
     [string]$OutputDirectory = "results/gacbs-corridor-targeted",
     [string]$Executable = "build/Release/main.exe",
-    [ValidateSet("gacbs", "gacbs_corridor_screen", "gacbs_corridor")]
+    [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
+        "gacbs_corridor_screen", "gacbs_corridor",
+        "gacbs_pc_corridor", "gacbs_pc_corridor_joint",
+        "gacbs_corridor_verified", "gacbs_pc_corridor_verified",
+        "gacbs_pc_corridor_topk")]
     [string]$Algorithm = "gacbs",
+    [ValidateRange(1, 16)]
+    [int]$CorridorTopK = 4,
+    [ValidateSet("fixed", "adaptive")]
+    [string]$CorridorTopKPolicy = "adaptive",
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
     [int]$Repetitions = 1,
+    [int]$SkipCases = 0,
     [int]$MaxCases = 0,
     [switch]$Resume
 )
@@ -23,6 +32,9 @@ if ($Repetitions -le 0) {
 }
 if ($MaxCases -lt 0) {
     throw "MaxCases must be zero (all cases) or a positive integer."
+}
+if ($SkipCases -lt 0) {
+    throw "SkipCases must be zero or a positive integer."
 }
 
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
@@ -45,6 +57,9 @@ foreach ($column in $requiredColumns) {
         -not ($manifestRows[0].PSObject.Properties.Name -contains $column)) {
         throw "Target manifest is missing required column: $column"
     }
+}
+if ($SkipCases -gt 0) {
+    $manifestRows = @($manifestRows | Select-Object -Skip $SkipCases)
 }
 if ($MaxCases -gt 0) {
     $manifestRows = @($manifestRows | Select-Object -First $MaxCases)
@@ -73,6 +88,8 @@ foreach ($group in $groups) {
         -OutputDirectory $mapOutputDirectory `
         -Executable $Executable `
         -Algorithm $Algorithm `
+        -CorridorTopK $CorridorTopK `
+        -CorridorTopKPolicy $CorridorTopKPolicy `
         -Seed $Seed `
         -TimeLimitSeconds $TimeLimitSeconds `
         -Repetitions $Repetitions `

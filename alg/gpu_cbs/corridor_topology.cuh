@@ -16,10 +16,11 @@ class CorridorTopology {
   CorridorTopology(int dimx, int dimy, const bool* is_obstacle)
       : dimx_(dimx), dimy_(dimy), cell_count_(dimx * dimy),
         corridor_count_(0), interior_cell_count_(0), max_length_(0),
-        cell_to_corridor_(nullptr), endpoint_a_(nullptr), endpoint_b_(nullptr),
-        length_(nullptr) {
+        cell_to_corridor_(nullptr), cell_to_position_(nullptr),
+        endpoint_a_(nullptr), endpoint_b_(nullptr), length_(nullptr) {
     std::vector<int> degree(cell_count_, -1);
     std::vector<int> cell_to_corridor(cell_count_, -1);
+    std::vector<int> cell_to_position(cell_count_, -1);
     for (int x = 0; x < dimx_; ++x) {
       for (int y = 0; y < dimy_; ++y) {
         const int cell = CellId(x, y);
@@ -66,8 +67,13 @@ class CorridorTopology {
         }
 
         const int corridor_id = static_cast<int>(endpoint_a.size());
-        for (const int interior_cell : interior) {
+        for (int position = 0;
+             position < static_cast<int>(interior.size()); ++position) {
+          const int interior_cell = interior[position];
           cell_to_corridor[interior_cell] = corridor_id;
+          // Endpoint A is position 0, interior cells are 1..length-1,
+          // and endpoint B is position length.
+          cell_to_position[interior_cell] = position + 1;
         }
         endpoint_a.push_back(start);
         endpoint_b.push_back(current);
@@ -85,6 +91,9 @@ class CorridorTopology {
 
     CHECK(cudaMalloc(&cell_to_corridor_, cell_count_ * sizeof(int)));
     CHECK(cudaMemcpy(cell_to_corridor_, cell_to_corridor.data(),
+                     cell_count_ * sizeof(int), cudaMemcpyHostToDevice));
+    CHECK(cudaMalloc(&cell_to_position_, cell_count_ * sizeof(int)));
+    CHECK(cudaMemcpy(cell_to_position_, cell_to_position.data(),
                      cell_count_ * sizeof(int), cudaMemcpyHostToDevice));
     const int allocation_count = std::max(1, corridor_count_);
     CHECK(cudaMalloc(&endpoint_a_, allocation_count * sizeof(int)));
@@ -104,6 +113,7 @@ class CorridorTopology {
 
   ~CorridorTopology() {
     cudaFree(cell_to_corridor_);
+    cudaFree(cell_to_position_);
     cudaFree(endpoint_a_);
     cudaFree(endpoint_b_);
     cudaFree(length_);
@@ -133,6 +143,18 @@ class CorridorTopology {
   __device__ int Length(int corridor_id) const {
     return corridor_id < 0 || corridor_id >= corridor_count_ ? 0
                                                                : length_[corridor_id];
+  }
+  __device__ int Position(int corridor_id, int x, int y) const {
+    if (corridor_id < 0 || corridor_id >= corridor_count_ ||
+        x < 0 || x >= dimx_ || y < 0 || y >= dimy_) {
+      return -1;
+    }
+    const int cell = CellId(x, y);
+    if (cell == endpoint_a_[corridor_id]) return 0;
+    if (cell == endpoint_b_[corridor_id]) return length_[corridor_id];
+    return cell_to_corridor_[cell] == corridor_id
+               ? cell_to_position_[cell]
+               : -1;
   }
   __device__ int CellX(int cell_id) const {
     return cell_id < 0 ? -1 : cell_id / dimy_;
@@ -180,6 +202,7 @@ class CorridorTopology {
   int interior_cell_count_;
   int max_length_;
   int* cell_to_corridor_;
+  int* cell_to_position_;
   int* endpoint_a_;
   int* endpoint_b_;
   int* length_;

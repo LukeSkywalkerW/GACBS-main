@@ -3,8 +3,15 @@ param(
     [string]$OutputDirectory = "results/gacbs-audit",
     [string]$Executable = "build/Release/main.exe",
     [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
-        "gacbs_corridor_screen", "gacbs_corridor")]
+        "gacbs_corridor_screen", "gacbs_corridor",
+        "gacbs_pc_corridor", "gacbs_pc_corridor_joint",
+        "gacbs_corridor_verified", "gacbs_pc_corridor_verified",
+        "gacbs_pc_corridor_topk")]
     [string]$Algorithm = "gacbs",
+    [ValidateRange(1, 16)]
+    [int]$CorridorTopK = 4,
+    [ValidateSet("fixed", "adaptive")]
+    [string]$CorridorTopKPolicy = "adaptive",
     [UInt64]$Seed = 1,
     [double]$TimeLimitSeconds = 60,
     [int]$Repetitions = 1,
@@ -120,10 +127,21 @@ foreach ($instance in $instances) {
 
         Write-Host "run: $runStem (seed=$runSeed)"
         $stopwatch = [Diagnostics.Stopwatch]::StartNew()
-        & $executablePath --input $instance.FullName --output $solutionPath `
-            --algorithm $Algorithm --gacbs-seed $runSeed `
-            --gacbs-time-limit $TimeLimitSeconds `
-            --gacbs-diagnostics $diagnosticsPath 1> $stdoutPath 2> $stderrPath
+        $arguments = @(
+            "--input", $instance.FullName,
+            "--output", $solutionPath,
+            "--algorithm", $Algorithm,
+            "--gacbs-seed", [string]$runSeed,
+            "--gacbs-time-limit", [string]$TimeLimitSeconds,
+            "--gacbs-corridor-top-k", [string]$CorridorTopK,
+            "--gacbs-diagnostics", $diagnosticsPath
+        )
+        if ($Algorithm -eq "gacbs_pc_corridor_topk") {
+            $arguments += @(
+                "--gacbs-corridor-topk-policy", $CorridorTopKPolicy
+            )
+        }
+        & $executablePath @arguments 1> $stdoutPath 2> $stderrPath
         $exitCode = $LASTEXITCODE
         $stopwatch.Stop()
 
@@ -267,6 +285,112 @@ foreach ($instance in $instances) {
                 $diagnosticsPath "best_candidate_semi_cardinal"
             best_candidate_non_cardinal = Get-DiagnosticValue `
                 $diagnosticsPath "best_candidate_non_cardinal"
+            joint_selection_enabled = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selection_enabled"
+            joint_nodes_evaluated = Get-DiagnosticValue `
+                $diagnosticsPath "joint_nodes_evaluated"
+            joint_geometric_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_geometric_candidates"
+            joint_nodes_with_geometric_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_nodes_with_geometric_candidates"
+            joint_nodes_with_geometry_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "joint_nodes_with_geometry_ratio"
+            joint_geometric_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_geometric_cardinal_candidates"
+            joint_geometric_semi_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_geometric_semi_cardinal_candidates"
+            joint_geometric_non_cardinal_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_geometric_non_cardinal_candidates"
+            joint_selection_decisions = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selection_decisions"
+            joint_selection_applied = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selection_applied"
+            joint_selection_differs_from_pc = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selection_differs_from_pc"
+            joint_selection_change_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selection_change_ratio"
+            joint_selected_geometric_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_geometric_candidates"
+            joint_selected_geometry_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_geometry_ratio"
+            joint_selected_geometry_validations = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_geometry_validations"
+            joint_selected_safe_interval_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_safe_interval_candidates"
+            joint_safe_interval_conversion_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "joint_safe_interval_conversion_ratio"
+            joint_selected_corridor_accepted = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_corridor_accepted"
+            joint_corridor_acceptance_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "joint_corridor_acceptance_ratio"
+            joint_selected_geometry_standard_fallbacks = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_geometry_standard_fallbacks"
+            joint_selected_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_cardinal"
+            joint_selected_semi_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_semi_cardinal"
+            joint_selected_non_cardinal = Get-DiagnosticValue `
+                $diagnosticsPath "joint_selected_non_cardinal"
+            corridor_topk_requested = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_requested"
+            corridor_topk_policy = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_policy"
+            legacy_gacbs_baseline = Get-DiagnosticValue `
+                $diagnosticsPath "legacy_gacbs_baseline"
+            baseline_feature_flags_clear = Get-DiagnosticValue `
+                $diagnosticsPath "baseline_feature_flags_clear"
+            baseline_feature_activity_zero = Get-DiagnosticValue `
+                $diagnosticsPath "baseline_feature_activity_zero"
+            baseline_path_verified = Get-DiagnosticValue `
+                $diagnosticsPath "baseline_path_verified"
+            corridor_topk_nodes_evaluated = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_nodes_evaluated"
+            corridor_topk_candidates_ranked = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_candidates_ranked"
+            corridor_topk_candidates_selected = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_candidates_selected"
+            corridor_topk_adaptive_candidates_skipped = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_adaptive_candidates_skipped"
+            corridor_topk_adaptive_nodes_truncated = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_adaptive_nodes_truncated"
+            corridor_topk_budget_candidates_skipped = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_budget_candidates_skipped"
+            corridor_topk_budget_nodes_truncated = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_budget_nodes_truncated"
+            corridor_topk_marginal_candidates_skipped = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_marginal_candidates_skipped"
+            corridor_topk_marginal_nodes_truncated = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_marginal_nodes_truncated"
+            corridor_topk_effective_k_mean = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_effective_k_mean"
+            corridor_topk_effective_k_max = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_effective_k_max"
+            corridor_topk_candidates_validated = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_candidates_validated"
+            corridor_topk_safe_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_safe_candidates"
+            corridor_topk_accepted_candidates = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_accepted_candidates"
+            corridor_topk_acceptance_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_acceptance_ratio"
+            corridor_topk_nodes_with_acceptance = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_nodes_with_acceptance"
+            corridor_topk_node_acceptance_ratio = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_node_acceptance_ratio"
+            corridor_topk_standard_fallbacks = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_standard_fallbacks"
+            corridor_topk_selection_differs_from_pc = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selection_differs_from_pc"
+            corridor_topk_selected_rank_mean = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selected_rank_mean"
+            corridor_topk_selected_rank_max = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selected_rank_max"
+            corridor_topk_selected_standard = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selected_standard"
+            corridor_topk_selected_start_inside = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selected_start_inside"
+            corridor_topk_selected_pseudo = Get-DiagnosticValue `
+                $diagnosticsPath "corridor_topk_selected_pseudo"
             corridor_reasoning_attempts = $attempts
             corridor_geometric_candidates = $geometricCandidates
             corridor_safe_interval_candidates = $safeIntervalCandidates

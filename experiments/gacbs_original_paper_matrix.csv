@@ -1,0 +1,4 @@
+paper_label,map,scenario_type,agent_counts,scenario_ids,instances_per_map,manifest_status
+M1,maze-32-32-2,random,"1;4;7;10;13;16",01-25,150,present
+M2,Paris_1_256,random,"1;4;7;10;13;16;19;22;25;28;31;34;37;40",01-25,350,present
+M3,w_woundedcoast,random,"1;4;7;10;13;16;19",01-25,175,present

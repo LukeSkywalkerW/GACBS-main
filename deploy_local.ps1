@@ -1,7 +1,9 @@
 param(
     [switch]$Fresh,
     [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
-        "gacbs_corridor_screen", "gacbs_corridor", "cbs", "ecbs",
+        "gacbs_corridor_screen", "gacbs_corridor", "gacbs_pc_corridor",
+        "gacbs_pc_corridor_joint", "gacbs_pc_corridor_topk",
+        "cbs", "ecbs",
         "cbs_ta", "ecbs_ta", "sipp", "simple_cbs", "cbsh2",
         "cbsh2_sipp", "cbsh2_basic")]
     [string]$Algorithm = "gacbs",

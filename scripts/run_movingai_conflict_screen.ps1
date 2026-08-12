@@ -3,7 +3,9 @@ param(
     [string]$OutputDirectory = "results/gacbs-impact-movingai-even-screen",
     [string]$Executable = "build/Release/main.exe",
     [ValidateSet("gacbs", "gacbs_pc_screen", "gacbs_pc",
-        "gacbs_corridor_screen", "gacbs_corridor")]
+        "gacbs_corridor_screen", "gacbs_corridor",
+        "gacbs_pc_corridor", "gacbs_pc_corridor_joint",
+        "gacbs_corridor_verified", "gacbs_pc_corridor_verified")]
     [string]$Algorithm = "gacbs",
     [ValidateSet("even", "random")]
     [string]$ScenarioType = "even",

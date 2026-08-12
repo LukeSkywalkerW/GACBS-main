@@ -264,6 +264,11 @@ def main() -> int:
         default=25,
         help="number of official scenarios per map and type (1 through 25)",
     )
+    parser.add_argument(
+        "--merge-manifest",
+        action="store_true",
+        help="merge generated rows into an existing manifest instead of replacing it",
+    )
     args = parser.parse_args()
 
     manifest = convert(
@@ -276,6 +281,21 @@ def main() -> int:
     )
     args.output_root.mkdir(parents=True, exist_ok=True)
     manifest_path = args.output_root / "manifest.csv"
+    if args.merge_manifest and manifest_path.exists():
+        with manifest_path.open(newline="", encoding="utf-8") as handle:
+            existing = list(csv.DictReader(handle))
+        by_instance = {str(row["instance"]): row for row in existing}
+        for row in manifest:
+            by_instance[str(row["instance"])] = row
+        manifest = sorted(
+            by_instance.values(),
+            key=lambda row: (
+                str(row["map"]),
+                str(row["scenario_type"]),
+                int(row["agents"]),
+                int(row["scenario_id"]),
+            ),
+        )
     with manifest_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=list(manifest[0]))
         writer.writeheader()

@@ -1,5 +1,9 @@
 
 #define PATH_CAPACITY 2048
+
+#ifndef GACBS_POOL_SCALE
+#define GACBS_POOL_SCALE 1.0
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -96,12 +100,20 @@ struct CorridorTraversal {
   int exit_y;
   int entry_time;
   int exit_time;
+  int move_count;
+  int starts_inside;
 };
 
 struct CorridorConflictCandidate {
   int valid;
   int geometric_candidate;
   int safe_interval_candidate;
+  CorridorSubtype subtype;
+  CorridorRejectReason reject_reason;
+  int mdd_validation_pending;
+  int predicted_benefit;
+  int predicted_validation_cost;
+  unsigned long long canonical_key;
   int corridor_id;
   int agent[2];
   CorridorTraversal traversal[2];
@@ -115,8 +127,100 @@ struct CorridorConflictCandidate {
   int range_end[2];
 };
 
+__device__ void SetCorridorBenefitCostEstimate(
+    CorridorConflictCandidate *candidate) {
+  const int arrival_gap = abs(candidate->traversal[0].exit_time -
+                              candidate->traversal[1].exit_time);
+  const int overlap = max(0, candidate->corridor_length - arrival_gap);
+  int confidence = 2;
+  if (candidate->subtype == CorridorSubtype::kStandard) {
+    confidence = 4;
+  } else if (candidate->subtype == CorridorSubtype::kStartInside) {
+    confidence = 3;
+  }
+  candidate->predicted_benefit =
+      8 * (candidate->corridor_length + 1) * confidence +
+      8 * (overlap + 1);
+  candidate->predicted_validation_cost =
+      max(1, 2 * (candidate->traversal[0].exit_time +
+                  candidate->traversal[1].exit_time +
+                  2 * candidate->corridor_length + 2));
+  if (candidate->mdd_validation_pending != 0) {
+    candidate->predicted_validation_cost +=
+        4 * (max(candidate->traversal[0].exit_time,
+                 candidate->traversal[1].exit_time) + 2);
+  }
+}
+
 __device__ bool SameLocation(int x1, int y1, int x2, int y2) {
   return x1 == x2 && y1 == y2;
+}
+
+__device__ unsigned long long StandardCorridorCanonicalKey(
+    int corridor_id, const int agents[2],
+    const CorridorTraversal traversals[2], int endpoint_ax,
+    int endpoint_ay) {
+  const int first_agent_index = agents[0] <= agents[1] ? 0 : 1;
+  const unsigned int first_agent =
+      static_cast<unsigned int>(agents[first_agent_index]) & 0xFFFFu;
+  const unsigned int second_agent =
+      static_cast<unsigned int>(agents[1 - first_agent_index]) & 0xFFFFu;
+  const unsigned long long normalized_corridor =
+      static_cast<unsigned long long>(
+          static_cast<unsigned int>(corridor_id) & 0x7FFFFFFFu);
+  const unsigned long long first_agent_exits_at_a =
+      SameLocation(traversals[first_agent_index].exit_x,
+                   traversals[first_agent_index].exit_y,
+                   endpoint_ax, endpoint_ay)
+          ? 1ULL
+          : 0ULL;
+  return (normalized_corridor << 33) |
+         (static_cast<unsigned long long>(first_agent) << 17) |
+         (static_cast<unsigned long long>(second_agent) << 1) |
+         first_agent_exits_at_a;
+}
+
+__device__ unsigned long long PseudoCorridorCanonicalKey(
+    const GPUCBSData *data, const int agents[2], int x1, int y1,
+    int x2, int y2) {
+  const unsigned int cell1 =
+      static_cast<unsigned int>(data->env->GetID(x1, y1));
+  const unsigned int cell2 =
+      static_cast<unsigned int>(data->env->GetID(x2, y2));
+  const unsigned int first_cell = min(cell1, cell2) & 0x7FFFFu;
+  const unsigned int second_cell = max(cell1, cell2) & 0x7FFFFu;
+  const int first_agent_index = agents[0] <= agents[1] ? 0 : 1;
+  const unsigned int first_agent =
+      static_cast<unsigned int>(min(agents[0], agents[1])) & 0xFFFu;
+  const unsigned int second_agent =
+      static_cast<unsigned int>(max(agents[0], agents[1])) & 0xFFFu;
+  const unsigned int first_agent_exit_cell =
+      first_agent_index == 0 ? cell2 : cell1;
+  const unsigned long long first_agent_exits_at_first_cell =
+      first_agent_exit_cell == first_cell ? 1ULL : 0ULL;
+  return (1ULL << 63) |
+         (static_cast<unsigned long long>(first_cell) << 44) |
+         (static_cast<unsigned long long>(second_cell) << 25) |
+         (static_cast<unsigned long long>(first_agent) << 13) |
+         (static_cast<unsigned long long>(second_agent) << 1) |
+         first_agent_exits_at_first_cell;
+}
+
+// Corridor-target conflicts need a different constraint-set construction and
+// remain outside the current GPU mode.  Starts, however, are allowed inside a
+// maximal degree-two corridor and are handled by the start-aware MustCross
+// test below.
+__device__ bool IsAgentGoalOnCorridor(
+    GPUCBSData *data, int agent_id, int corridor_id, int endpoint_ax,
+    int endpoint_ay, int endpoint_bx, int endpoint_by) {
+  const int goal_x = data->agent_list->goal_x(agent_id);
+  const int goal_y = data->agent_list->goal_y(agent_id);
+  const bool goal_is_endpoint =
+      SameLocation(goal_x, goal_y, endpoint_ax, endpoint_ay) ||
+      SameLocation(goal_x, goal_y, endpoint_bx, endpoint_by);
+  return goal_is_endpoint ||
+         data->corridor_topology->CorridorId(goal_x, goal_y) ==
+             corridor_id;
 }
 
 __device__ void GetPathLocation(PathPool *path_pool, const Range &path_range,
@@ -155,6 +259,7 @@ __device__ bool ReadCorridorTraversal(
   int entry_time = -1;
   int entry_x = -1;
   int entry_y = -1;
+  int starts_inside = 0;
   for (int time = anchor_time; time >= 0; --time) {
     int x;
     int y;
@@ -164,6 +269,14 @@ __device__ bool ReadCorridorTraversal(
       entry_time = time;
       entry_x = x;
       entry_y = y;
+      break;
+    }
+    if (time == 0 &&
+        data->corridor_topology->CorridorId(x, y) == corridor_id) {
+      entry_time = 0;
+      entry_x = x;
+      entry_y = y;
+      starts_inside = 1;
       break;
     }
     if (data->corridor_topology->CorridorId(x, y) != corridor_id) {
@@ -207,7 +320,10 @@ __device__ bool ReadCorridorTraversal(
     if (abs(x1 - x2) + abs(y1 - y2) != 1) return false;
     ++move_count;
   }
-  if (move_count != corridor_length) return false;
+  if ((!starts_inside && move_count != corridor_length) ||
+      (starts_inside && (move_count <= 0 || move_count > corridor_length))) {
+    return false;
+  }
 
   traversal->entry_x = entry_x;
   traversal->entry_y = entry_y;
@@ -215,30 +331,48 @@ __device__ bool ReadCorridorTraversal(
   traversal->exit_y = exit_y;
   traversal->entry_time = entry_time;
   traversal->exit_time = exit_time;
+  traversal->move_count = move_count;
+  traversal->starts_inside = starts_inside;
   return true;
 }
 
-__global__ void DetectCorridorConflict(GPUCBSData *data,
-                                       int current_node_id,
-                                       CorridorConflictCandidate *candidate) {
-  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+__device__ bool MustCrossInsideCorridor(
+    const CorridorTopology *topology, int corridor_id,
+    const CorridorTraversal traversals[2]) {
+  const int first_begin = topology->Position(
+      corridor_id, traversals[0].entry_x, traversals[0].entry_y);
+  const int second_begin = topology->Position(
+      corridor_id, traversals[1].entry_x, traversals[1].entry_y);
+  const int first_end = topology->Position(
+      corridor_id, traversals[0].exit_x, traversals[0].exit_y);
+  const int second_end = topology->Position(
+      corridor_id, traversals[1].exit_x, traversals[1].exit_y);
+  if (first_begin < 0 || second_begin < 0 || first_end < 0 ||
+      second_end < 0 || first_begin == second_begin ||
+      first_end == second_end) {
+    return false;
+  }
+  const int begin_order = second_begin - first_begin;
+  const int end_order = second_end - first_end;
+  return (begin_order < 0) != (end_order < 0);
+}
+
+__device__ void DetectCorridorConflictForStandardCandidate(
+    GPUCBSData *data, int current_node_id, int agent1, int agent2,
+    int conflict_time, int x1, int y1, int x2, int y2,
+    bool is_edge_conflict, CorridorConflictCandidate *candidate) {
   candidate->valid = 0;
   candidate->geometric_candidate = 0;
   candidate->safe_interval_candidate = 0;
+  candidate->subtype = CorridorSubtype::kStandard;
+  candidate->reject_reason = CorridorRejectReason::kNoCorridor;
+  candidate->mdd_validation_pending = 0;
+  candidate->canonical_key = ~0ULL;
   candidate->corridor_id = -1;
-  if (data->conflict_state != ConflictState::kVertexConflict &&
-      data->conflict_state != ConflictState::kEdgeConflict) {
-    return;
-  }
 
-  int corridor_id =
-      data->corridor_topology->CorridorId(data->conflict[3],
-                                          data->conflict[4]);
-  if (corridor_id < 0 &&
-      data->conflict_state == ConflictState::kEdgeConflict) {
-    corridor_id =
-        data->corridor_topology->CorridorId(data->conflict[5],
-                                            data->conflict[6]);
+  int corridor_id = data->corridor_topology->CorridorId(x1, y1);
+  if (corridor_id < 0 && is_edge_conflict) {
+    corridor_id = data->corridor_topology->CorridorId(x2, y2);
   }
   if (corridor_id < 0) return;
 
@@ -254,29 +388,45 @@ __global__ void DetectCorridorConflict(GPUCBSData *data,
   const int endpoint_ay = data->corridor_topology->CellY(endpoint_a);
   const int endpoint_bx = data->corridor_topology->CellX(endpoint_b);
   const int endpoint_by = data->corridor_topology->CellY(endpoint_b);
+  if (IsAgentGoalOnCorridor(data, agent1, corridor_id, endpoint_ax,
+                            endpoint_ay, endpoint_bx, endpoint_by) ||
+      IsAgentGoalOnCorridor(data, agent2, corridor_id, endpoint_ax,
+                            endpoint_ay, endpoint_bx, endpoint_by)) {
+    candidate->reject_reason = CorridorRejectReason::kTerminalOnCorridor;
+    return;
+  }
   const HLNode &node =
       data->hl_node_pool->GetData(current_node_id);
-  candidate->agent[0] = data->conflict[0];
-  candidate->agent[1] = data->conflict[1];
+  candidate->agent[0] = agent1;
+  candidate->agent[1] = agent2;
   if (!ReadCorridorTraversal(
-          data, node, candidate->agent[0], corridor_id, data->conflict[2],
+          data, node, candidate->agent[0], corridor_id, conflict_time,
           endpoint_ax, endpoint_ay, endpoint_bx, endpoint_by,
           corridor_length, &candidate->traversal[0]) ||
       !ReadCorridorTraversal(
-          data, node, candidate->agent[1], corridor_id, data->conflict[2],
+          data, node, candidate->agent[1], corridor_id, conflict_time,
           endpoint_ax, endpoint_ay, endpoint_bx, endpoint_by,
           corridor_length, &candidate->traversal[1])) {
+    candidate->reject_reason = CorridorRejectReason::kIncompleteTraversal;
     return;
   }
 
-  if (!SameLocation(candidate->traversal[0].entry_x,
-                    candidate->traversal[0].entry_y,
-                    candidate->traversal[1].exit_x,
-                    candidate->traversal[1].exit_y) ||
-      !SameLocation(candidate->traversal[1].entry_x,
-                    candidate->traversal[1].entry_y,
-                    candidate->traversal[0].exit_x,
-                    candidate->traversal[0].exit_y)) {
+  // Keep only uninterrupted traversals.  A start-aware traversal can cover a
+  // strict suffix of the maximal corridor, so compare elapsed time with its
+  // actual move count rather than the map-level corridor length.
+  if (candidate->traversal[0].exit_time -
+          candidate->traversal[0].entry_time !=
+          candidate->traversal[0].move_count ||
+      candidate->traversal[1].exit_time -
+          candidate->traversal[1].entry_time !=
+          candidate->traversal[1].move_count) {
+    candidate->reject_reason = CorridorRejectReason::kInternalWait;
+    return;
+  }
+
+  if (!MustCrossInsideCorridor(data->corridor_topology, corridor_id,
+                               candidate->traversal)) {
+    candidate->reject_reason = CorridorRejectReason::kNotOpposite;
     return;
   }
 
@@ -297,6 +447,11 @@ __global__ void DetectCorridorConflict(GPUCBSData *data,
   } while (SameLocation(blocked_x1, blocked_y1, blocked_x2, blocked_y2));
 
   candidate->corridor_id = corridor_id;
+  candidate->subtype =
+      candidate->traversal[0].starts_inside != 0 ||
+              candidate->traversal[1].starts_inside != 0
+          ? CorridorSubtype::kStartInside
+          : CorridorSubtype::kStandard;
   candidate->corridor_length = corridor_length;
   candidate->blocked_x1 = blocked_x1;
   candidate->blocked_y1 = blocked_y1;
@@ -308,30 +463,249 @@ __global__ void DetectCorridorConflict(GPUCBSData *data,
   candidate->bypass_arrival[1] = INT_MAX;
   candidate->range_end[0] = -1;
   candidate->range_end[1] = -1;
+  candidate->canonical_key = StandardCorridorCanonicalKey(
+      corridor_id, candidate->agent, candidate->traversal,
+      endpoint_ax, endpoint_ay);
+  SetCorridorBenefitCostEstimate(candidate);
+  candidate->reject_reason = CorridorRejectReason::kNone;
   candidate->geometric_candidate = 1;
   candidate->valid = 1;
 }
 
+// For an edge conflict, exact PC cardinality already provides the MDD
+// certificate required by Algorithm 2 of generalized corridor reasoning:
+// forbidding either timed directed edge leaves no equal-cost path, so both
+// endpoint layers are singletons for both agents.  The later earliest-arrival
+// and bypass probes still decide whether the two range constraints are safe
+// and exclude the current paths.
+__device__ void DetectPseudoCorridorForCardinalEdge(
+    GPUCBSData *data, const ConflictCandidate &conflict,
+    ConflictCardinality classification,
+    CorridorConflictCandidate *candidate) {
+  if (conflict.type != ConflictCandidateType::kEdge ||
+      classification != ConflictCardinality::kCardinal) {
+    return;
+  }
+  if (data->corridor_topology->CorridorId(conflict.x1, conflict.y1) >= 0 ||
+      data->corridor_topology->CorridorId(conflict.x2, conflict.y2) >= 0 ||
+      abs(conflict.x1 - conflict.x2) +
+              abs(conflict.y1 - conflict.y2) !=
+          1) {
+    return;
+  }
+
+  const int agents[2] = {conflict.agent1, conflict.agent2};
+  for (int index = 0; index < 2; ++index) {
+    const int goal_x = data->agent_list->goal_x(agents[index]);
+    const int goal_y = data->agent_list->goal_y(agents[index]);
+    if (SameLocation(goal_x, goal_y, conflict.x1, conflict.y1) ||
+        SameLocation(goal_x, goal_y, conflict.x2, conflict.y2)) {
+      candidate->reject_reason =
+          CorridorRejectReason::kTerminalOnCorridor;
+      return;
+    }
+  }
+
+  candidate->agent[0] = conflict.agent1;
+  candidate->agent[1] = conflict.agent2;
+  candidate->traversal[0] = {
+      conflict.x1, conflict.y1, conflict.x2, conflict.y2,
+      conflict.time, conflict.time + 1, 1, 0};
+  candidate->traversal[1] = {
+      conflict.x2, conflict.y2, conflict.x1, conflict.y1,
+      conflict.time, conflict.time + 1, 1, 0};
+  candidate->corridor_id = -1;
+  candidate->corridor_length = 1;
+  candidate->blocked_x1 = conflict.x1;
+  candidate->blocked_y1 = conflict.y1;
+  candidate->blocked_x2 = conflict.x2;
+  candidate->blocked_y2 = conflict.y2;
+  candidate->earliest_arrival[0] = INT_MAX;
+  candidate->earliest_arrival[1] = INT_MAX;
+  candidate->bypass_arrival[0] = INT_MAX;
+  candidate->bypass_arrival[1] = INT_MAX;
+  candidate->range_end[0] = -1;
+  candidate->range_end[1] = -1;
+  candidate->subtype = CorridorSubtype::kPseudo;
+  candidate->mdd_validation_pending = 0;
+  candidate->canonical_key = PseudoCorridorCanonicalKey(
+      data, candidate->agent, conflict.x1, conflict.y1,
+      conflict.x2, conflict.y2);
+  SetCorridorBenefitCostEstimate(candidate);
+  candidate->reject_reason = CorridorRejectReason::kNone;
+  candidate->safe_interval_candidate = 0;
+  candidate->geometric_candidate = 1;
+  candidate->valid = 1;
+}
+
+// A cardinal vertex conflict proves that the conflict layer t is a singleton
+// in both MDDs.  Algorithm 2 additionally requires singleton layers t-1 and
+// t+1.  This function performs only the cheap path-geometry prefilter and
+// marks the candidate for four bounded same-cost probes after Top-K reduction.
+__device__ void PreparePseudoCorridorForCardinalVertex(
+    GPUCBSData *data, int current_node_id,
+    const ConflictCandidate &conflict,
+    ConflictCardinality classification,
+    CorridorConflictCandidate *candidate) {
+  if (conflict.type != ConflictCandidateType::kVertex ||
+      classification != ConflictCardinality::kCardinal ||
+      conflict.time <= 0 ||
+      data->corridor_topology->CorridorId(conflict.x1, conflict.y1) >= 0) {
+    return;
+  }
+
+  const HLNode &node = data->hl_node_pool->GetData(current_node_id);
+  const int agents[2] = {conflict.agent1, conflict.agent2};
+  int previous_x[2];
+  int previous_y[2];
+  int next_x[2];
+  int next_y[2];
+  for (int index = 0; index < 2; ++index) {
+    const Range path_range = data->agent_path_pool->GetData(
+        node.agent_path_range.l + agents[index]);
+    if (conflict.time + 1 >= path_range.Length()) return;
+    GetPathLocation(data->path_pool, path_range, conflict.time - 1,
+                    &previous_x[index], &previous_y[index]);
+    GetPathLocation(data->path_pool, path_range, conflict.time + 1,
+                    &next_x[index], &next_y[index]);
+  }
+
+  // Both agents must traverse the same length-one pseudo corridor in
+  // opposite directions around the vertex conflict.
+  if (!SameLocation(previous_x[0], previous_y[0],
+                    next_x[1], next_y[1]) ||
+      !SameLocation(previous_x[1], previous_y[1],
+                    next_x[0], next_y[0]) ||
+      abs(previous_x[0] - conflict.x1) +
+              abs(previous_y[0] - conflict.y1) !=
+          1 ||
+      abs(previous_x[1] - conflict.x1) +
+              abs(previous_y[1] - conflict.y1) !=
+          1 ||
+      data->corridor_topology->CorridorId(previous_x[0],
+                                           previous_y[0]) >= 0) {
+    return;
+  }
+
+  for (int index = 0; index < 2; ++index) {
+    const int goal_x = data->agent_list->goal_x(agents[index]);
+    const int goal_y = data->agent_list->goal_y(agents[index]);
+    if (SameLocation(goal_x, goal_y, conflict.x1, conflict.y1) ||
+        SameLocation(goal_x, goal_y, previous_x[0], previous_y[0])) {
+      candidate->reject_reason =
+          CorridorRejectReason::kTerminalOnCorridor;
+      return;
+    }
+  }
+
+  candidate->agent[0] = conflict.agent1;
+  candidate->agent[1] = conflict.agent2;
+  candidate->traversal[0] = {
+      previous_x[0], previous_y[0], conflict.x1, conflict.y1,
+      conflict.time - 1, conflict.time, 1, 0};
+  candidate->traversal[1] = {
+      conflict.x1, conflict.y1, previous_x[0], previous_y[0],
+      conflict.time, conflict.time + 1, 1, 0};
+  candidate->corridor_id = -1;
+  candidate->corridor_length = 1;
+  candidate->blocked_x1 = previous_x[0];
+  candidate->blocked_y1 = previous_y[0];
+  candidate->blocked_x2 = conflict.x1;
+  candidate->blocked_y2 = conflict.y1;
+  candidate->earliest_arrival[0] = INT_MAX;
+  candidate->earliest_arrival[1] = INT_MAX;
+  candidate->bypass_arrival[0] = INT_MAX;
+  candidate->bypass_arrival[1] = INT_MAX;
+  candidate->range_end[0] = -1;
+  candidate->range_end[1] = -1;
+  candidate->subtype = CorridorSubtype::kPseudo;
+  candidate->mdd_validation_pending = 1;
+  candidate->canonical_key = PseudoCorridorCanonicalKey(
+      data, candidate->agent, previous_x[0], previous_y[0],
+      conflict.x1, conflict.y1);
+  SetCorridorBenefitCostEstimate(candidate);
+  candidate->reject_reason = CorridorRejectReason::kNone;
+  candidate->safe_interval_candidate = 0;
+  candidate->geometric_candidate = 1;
+  candidate->valid = 0;
+}
+
+__global__ void DetectCorridorConflict(GPUCBSData *data,
+                                       int current_node_id,
+                                       CorridorConflictCandidate *candidate) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  candidate->valid = 0;
+  candidate->geometric_candidate = 0;
+  candidate->safe_interval_candidate = 0;
+  candidate->corridor_id = -1;
+  if (data->conflict_state != ConflictState::kVertexConflict &&
+      data->conflict_state != ConflictState::kEdgeConflict) {
+    return;
+  }
+  DetectCorridorConflictForStandardCandidate(
+      data, current_node_id, data->conflict[0], data->conflict[1],
+      data->conflict[2], data->conflict[3], data->conflict[4],
+      data->conflict[5], data->conflict[6],
+      data->conflict_state == ConflictState::kEdgeConflict, candidate);
+}
+
+__global__ void PrepareJointCorridorConflict(
+    GPUCBSData *data, int current_node_id,
+    const ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    CorridorConflictCandidate *candidate) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  const unsigned int selected_index =
+      probe_pool->joint_best_candidate_index;
+  if (probe_pool->joint_selection_applied != 0 &&
+      selected_index <
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    *candidate = corridor_annotations[selected_index];
+    return;
+  }
+
+  // Overflow or incomplete PC classification keeps the original CBS
+  // conflict. Preserve the ordinary corridor fallback in that case.
+  candidate->valid = 0;
+  candidate->geometric_candidate = 0;
+  candidate->safe_interval_candidate = 0;
+  candidate->corridor_id = -1;
+  if (data->conflict_state != ConflictState::kVertexConflict &&
+      data->conflict_state != ConflictState::kEdgeConflict) {
+    return;
+  }
+  DetectCorridorConflictForStandardCandidate(
+      data, current_node_id, data->conflict[0], data->conflict[1],
+      data->conflict[2], data->conflict[3], data->conflict[4],
+      data->conflict[5], data->conflict[6],
+      data->conflict_state == ConflictState::kEdgeConflict, candidate);
+}
+
 __global__ void ProbeCorridorTravelTimes(
     GPUCBSData *data, int current_node_id,
-    const CorridorConflictCandidate *candidate, bool block_corridor_edge,
-    int dimx, int dimy, int cell_count, int *reachability,
+    const CorridorConflictCandidate *candidates, int candidate_count,
+    bool block_corridor_edge, int dimx, int dimy, int cell_count,
+    int *reachability,
     const int *unblocked_arrival, int *result) {
-  const int probe_id = blockIdx.x;
-  if (probe_id >= 2) return;
+  const int candidate_id = blockIdx.x / 2;
+  const int probe_id = blockIdx.x % 2;
+  if (candidate_id >= candidate_count) return;
+  const CorridorConflictCandidate *candidate =
+      candidates + candidate_id;
+  const int result_id = 2 * candidate_id + probe_id;
   const int tid = threadIdx.x;
   int *current =
-      reachability + probe_id * 2 * cell_count;
+      reachability + (candidate_id * 4 + probe_id * 2) * cell_count;
   int *next = current + cell_count;
   for (int cell = tid; cell < cell_count; cell += blockDim.x) {
     current[cell] = 0;
     next[cell] = 0;
   }
-  if (tid == 0) result[probe_id] = -1;
+  if (tid == 0) result[result_id] = -1;
   __syncthreads();
 
   if (candidate->valid == 0) {
-    if (tid == 0) result[probe_id] = INT_MAX;
+    if (tid == 0) result[result_id] = INT_MAX;
     return;
   }
 
@@ -346,13 +720,14 @@ __global__ void ProbeCorridorTravelTimes(
   const int target_y = candidate->traversal[probe_id].exit_y;
   int horizon = candidate->traversal[probe_id].exit_time;
   if (block_corridor_edge) {
-    const int other_arrival = unblocked_arrival[1 - probe_id];
+    const int other_arrival =
+        unblocked_arrival[2 * candidate_id + 1 - probe_id];
     horizon = other_arrival == INT_MAX
                   ? -1
                   : other_arrival + candidate->corridor_length;
   }
   if (horizon < 0) {
-    if (tid == 0) result[probe_id] = INT_MAX;
+    if (tid == 0) result[result_id] = INT_MAX;
     return;
   }
 
@@ -363,16 +738,16 @@ __global__ void ProbeCorridorTravelTimes(
         data->corridor_constraints_pool->IsRestricted(
             ranges.cc.l, ranges.cc.r, 0, start_x, start_y);
     if (start_restricted) {
-      result[probe_id] = INT_MAX;
+      result[result_id] = INT_MAX;
     } else {
       current[start_x * dimy + start_y] = 1;
       if (SameLocation(start_x, start_y, target_x, target_y)) {
-        result[probe_id] = 0;
+        result[result_id] = 0;
       }
     }
   }
   __syncthreads();
-  if (result[probe_id] != -1) return;
+  if (result[result_id] != -1) return;
 
   const int direction_x[5] = {1, 0, 0, -1, 0};
   const int direction_y[5] = {0, 1, -1, 0, 0};
@@ -418,34 +793,61 @@ __global__ void ProbeCorridorTravelTimes(
     }
     __syncthreads();
     if (tid == 0 && next[target_x * dimy + target_y] != 0) {
-      result[probe_id] = time + 1;
+      result[result_id] = time + 1;
     }
     __syncthreads();
     int *swap = current;
     current = next;
     next = swap;
-    if (result[probe_id] != -1) break;
+    if (result[result_id] != -1) break;
   }
-  if (tid == 0 && result[probe_id] == -1) {
-    result[probe_id] = INT_MAX;
+  if (tid == 0 && result[result_id] == -1) {
+    result[result_id] = INT_MAX;
   }
 }
 
 __global__ void FinalizeCorridorConflict(
-    GPUCBSData *data, CorridorConflictCandidate *candidate,
+    GPUCBSData *data, CorridorConflictCandidate *candidates,
+    int candidate_count,
     const int *earliest_arrival, const int *bypass_arrival,
-    bool apply_corridor_pruning) {
-  if (blockIdx.x != 0 || threadIdx.x != 0 || candidate->valid == 0) return;
-  const int first = earliest_arrival[0];
-  const int second = earliest_arrival[1];
-  if (first == INT_MAX || second == INT_MAX ||
-      abs(first - second) > candidate->corridor_length) {
+    bool apply_corridor_pruning, ConflictProbeTaskPool *probe_pool) {
+  const int candidate_id = blockIdx.x * blockDim.x + threadIdx.x;
+  if (candidate_id >= candidate_count) return;
+  CorridorConflictCandidate *candidate = candidates + candidate_id;
+  if (candidate->valid == 0) return;
+  if (probe_pool != nullptr) {
+    atomicAdd(&probe_pool->corridor_topk_validated_count, 1u);
+  }
+  const int first = earliest_arrival[2 * candidate_id];
+  const int second = earliest_arrival[2 * candidate_id + 1];
+  if (first == INT_MAX || second == INT_MAX) {
+    candidate->reject_reason =
+        CorridorRejectReason::kEarliestArrivalInvalid;
     candidate->valid = 0;
     return;
   }
-  const int first_bypass = bypass_arrival[0];
-  const int second_bypass = bypass_arrival[1];
+  if (abs(first - second) > candidate->corridor_length) {
+    candidate->reject_reason = CorridorRejectReason::kArrivalGapTooLarge;
+    candidate->valid = 0;
+    return;
+  }
+  // Conservative optimality certificate: the standard corridor instance
+  // uses current shortest paths that reach their respective exit endpoints
+  // at the exact constrained earliest-arrival times.  If a goal-shortest path
+  // reaches an exit later than the independently probed earliest arrival, the
+  // situation is left to the ordinary CBS split instead of treating it as a
+  // base corridor case.
+  if (candidate->traversal[0].exit_time != first ||
+      candidate->traversal[1].exit_time != second) {
+    candidate->reject_reason =
+        CorridorRejectReason::kCurrentExitNotEarliest;
+    candidate->valid = 0;
+    return;
+  }
+  const int first_bypass = bypass_arrival[2 * candidate_id];
+  const int second_bypass = bypass_arrival[2 * candidate_id + 1];
   if (first_bypass <= first || second_bypass <= second) {
+    candidate->reject_reason = CorridorRejectReason::kBypassNotUseful;
     candidate->valid = 0;
     return;
   }
@@ -460,12 +862,18 @@ __global__ void FinalizeCorridorConflict(
                                : min(second_bypass - 1, second_pair_bound);
   if (first_range_end < 0 || second_range_end < 0 ||
       first_range_end == INT_MAX || second_range_end == INT_MAX) {
+    candidate->reject_reason = CorridorRejectReason::kInvalidRange;
     candidate->valid = 0;
     return;
   }
   candidate->safe_interval_candidate = 1;
+  if (probe_pool != nullptr) {
+    atomicAdd(&probe_pool->corridor_topk_safe_count, 1u);
+  }
   if (candidate->traversal[0].exit_time > first_range_end ||
       candidate->traversal[1].exit_time > second_range_end) {
+    candidate->reject_reason =
+        CorridorRejectReason::kCurrentPathNotExcluded;
     candidate->valid = 0;
     return;
   }
@@ -476,7 +884,11 @@ __global__ void FinalizeCorridorConflict(
   candidate->bypass_arrival[1] = second_bypass;
   candidate->range_end[0] = first_range_end;
   candidate->range_end[1] = second_range_end;
-  if (apply_corridor_pruning) {
+  candidate->reject_reason = CorridorRejectReason::kNone;
+  if (probe_pool != nullptr) {
+    atomicAdd(&probe_pool->corridor_topk_accepted_count, 1u);
+  }
+  if (apply_corridor_pruning && candidate_count == 1) {
     data->conflict_state = ConflictState::kCorridorConflict;
   }
 }
@@ -860,6 +1272,15 @@ class HLSplitImpactCollector {
 
 bool GPUCBS::Search(const std::vector<Agent>& agents,
               std::vector<std::vector<Location>>* solution) {
+  const bool topk_configuration_valid =
+      !enable_corridor_topk_selection_ ||
+      (enable_corridor_reasoning_ && enable_corridor_pruning_ &&
+       enable_conflict_candidate_enumeration_ &&
+       (!corridor_topk_requires_pc_classification_ ||
+        enable_conflict_prioritization_));
+  if (!topk_configuration_valid) {
+    return false;
+  }
   Statistics::GetInstance().Reset();
   Statistics::GetInstance().SetInitialLowLevelTaskCount(agents.size());
   Statistics::GetInstance().SetGACBSCorridorReasoningEnabled(
@@ -872,21 +1293,40 @@ bool GPUCBS::Search(const std::vector<Agent>& agents,
           ? kConflictCandidatePoolCapacity
           : 0,
       enable_conflict_prioritization_);
+  Statistics::GetInstance().SetGACBSJointCandidateSelectionEnabled(
+      enable_joint_candidate_selection_);
+  Statistics::GetInstance().SetGACBSCorridorTopKEnabled(
+      enable_corridor_topk_selection_, corridor_top_k_,
+      corridor_topk_policy_ == CorridorTopKPolicy::kAdaptive);
+  const bool legacy_gacbs_baseline =
+      !enable_corridor_reasoning_ && !enable_corridor_pruning_ &&
+      !enable_conflict_candidate_enumeration_ &&
+      !enable_conflict_prioritization_ &&
+      !enable_joint_candidate_selection_ &&
+      !enable_corridor_topk_selection_;
+  Statistics::GetInstance().SetGACBSBaselineAudit(
+      legacy_gacbs_baseline, legacy_gacbs_baseline);
 
   int grid_dim = GRID_DIM;
   int block_dim = BLOCK_DIM;
   int path_capacity = PATH_CAPACITY;
 
-  int hl_max_node_num = 100000;
+  const double pool_scale = static_cast<double>(GACBS_POOL_SCALE);
+  const auto scale_capacity = [pool_scale](int capacity) {
+    return std::max(capacity,
+                    static_cast<int>(capacity * pool_scale + 0.5));
+  };
+
+  int hl_max_node_num = scale_capacity(100000);
 
   int task_num = std::max(static_cast<int>(agents.size()), GRID_DIM);
 
-  int ll_heap_size = 2e9/(grid_dim*block_dim);
-  int ll_node_pool_size = 2e8/(grid_dim);
+  int ll_heap_size = scale_capacity(2e9/(grid_dim*block_dim));
+  int ll_node_pool_size = scale_capacity(2e8/(grid_dim));
   int average_constraint_size = 20;
   int average_corridor_constraint_size = 4;
   int ll_hash_fun_num = 3;
-  int ll_hash_num = 1003001;
+  int ll_hash_num = scale_capacity(1003001);
 
   GPUCBSData cpu_data;
 
@@ -2491,12 +2931,14 @@ __global__ void EnumerateConflictCandidates(
 
 __global__ void ResetConflictProbeTaskPool(
     const ConflictCandidatePool *candidate_pool,
-    ConflictProbeTaskPool *probe_pool) {
+    ConflictProbeTaskPool *probe_pool,
+    bool enable_conflict_classification) {
   if (blockIdx.x != 0 || threadIdx.x != 0) return;
   const unsigned int stored_candidate_count =
       min(candidate_pool->total_count,
           static_cast<unsigned int>(candidate_pool->capacity));
-  const unsigned int expected_task_count = 2u * stored_candidate_count;
+  const unsigned int expected_task_count =
+      enable_conflict_classification ? 2u * stored_candidate_count : 0u;
   probe_pool->expected_task_count = expected_task_count;
   probe_pool->task_count =
       min(expected_task_count,
@@ -2523,6 +2965,40 @@ __global__ void ResetConflictProbeTaskPool(
   probe_pool->selection_decision_valid = 0;
   probe_pool->selection_differs_from_original = 0;
   probe_pool->selection_applied = 0;
+  probe_pool->joint_best_candidate_key = ~0ULL;
+  probe_pool->joint_best_candidate_index = 0xFFFFFFFFu;
+  probe_pool->joint_geometric_candidate_count = 0;
+  probe_pool->joint_geometric_cardinal_count = 0;
+  probe_pool->joint_geometric_semi_cardinal_count = 0;
+  probe_pool->joint_geometric_non_cardinal_count = 0;
+  probe_pool->joint_best_candidate_classification =
+      static_cast<int>(ConflictCardinality::kUnclassified);
+  probe_pool->joint_best_candidate_time = -1;
+  probe_pool->joint_best_candidate_is_vertex = 0;
+  probe_pool->joint_selection_decision_valid = 0;
+  probe_pool->joint_selection_differs_from_pc = 0;
+  probe_pool->joint_selected_geometric_candidate = 0;
+  probe_pool->joint_selection_applied = 0;
+  probe_pool->corridor_topk_ranked_count = 0;
+  probe_pool->corridor_topk_candidate_count = 0;
+  probe_pool->corridor_topk_adaptive_skipped_count = 0;
+  probe_pool->corridor_topk_budget_skipped_count = 0;
+  probe_pool->corridor_topk_marginal_skipped_count = 0;
+  probe_pool->corridor_topk_validated_count = 0;
+  probe_pool->corridor_topk_safe_count = 0;
+  probe_pool->corridor_topk_accepted_count = 0;
+  probe_pool->corridor_topk_selected_candidate_index = 0xFFFFFFFFu;
+  probe_pool->corridor_topk_selected_rank = 0;
+  probe_pool->corridor_topk_selected_time = -1;
+  probe_pool->corridor_topk_selected_is_vertex = 0;
+  probe_pool->corridor_topk_selected_subtype = -1;
+  probe_pool->corridor_topk_selection_applied = 0;
+  probe_pool->corridor_topk_selection_differs_from_pc = 0;
+  probe_pool->corridor_topk_standard_fallback = 0;
+  for (int rank = 0; rank < kMaxCorridorTopK; ++rank) {
+    probe_pool->corridor_topk_candidate_keys[rank] = ~0ULL;
+    probe_pool->corridor_topk_candidate_indices[rank] = 0xFFFFFFFFu;
+  }
 }
 
 __global__ void MaterializeConflictProbeTasks(
@@ -2638,9 +3114,11 @@ __global__ void ValidateConflictProbeTasks(
 
 __device__ void FinishConflictProbeTask(
     ConflictProbeTask *task, ConflictProbeTaskPool *probe_pool,
-    ConflictProbeResult result, int reachable_state_count) {
+    ConflictProbeResult result, int reachable_state_count,
+    bool record_audit) {
   task->result = result;
   task->low_level_node_entries = reachable_state_count;
+  if (!record_audit) return;
   atomicAdd(&probe_pool->executed_task_count, 1u);
   if (result == ConflictProbeResult::kEqualCostPathExists) {
     atomicAdd(&probe_pool->equal_cost_path_count, 1u);
@@ -2657,13 +3135,26 @@ __device__ void FinishConflictProbeTask(
 __global__ void ExecuteConflictProbeBatch(
     GPUCBSData *data, ConflictProbeTaskPool *probe_pool,
     unsigned int task_offset, int batch_task_count, int dimx, int dimy,
-    unsigned char *reachability) {
+    unsigned char *reachability, unsigned int explicit_task_count,
+    bool record_audit) {
   const int local_task_id = blockIdx.x;
   if (local_task_id >= batch_task_count) return;
   const unsigned int task_id = task_offset + local_task_id;
-  if (task_id >= probe_pool->task_count) return;
+  const unsigned int task_count =
+      record_audit ? probe_pool->task_count : explicit_task_count;
+  if (task_id >= task_count) return;
 
   ConflictProbeTask *task = &probe_pool->tasks[task_id];
+  if (task->audit_only != 1 || task->max_allowed_cost < 0 ||
+      task->agent_id < 0 ||
+      task->agent_id >= data->agent_list->GetSize()) {
+    if (threadIdx.x == 0) {
+      FinishConflictProbeTask(task, probe_pool,
+                              ConflictProbeResult::kInvalid, 0,
+                              record_audit);
+    }
+    return;
+  }
   const int cell_count = dimx * dimy;
   unsigned char *layer0 =
       reachability + static_cast<size_t>(local_task_id) * 2 * cell_count;
@@ -2687,34 +3178,27 @@ __global__ void ExecuteConflictProbeBatch(
     reachable_state_count = 0;
     next_layer_state_count = 0;
 
-    if (task->audit_only != 1 || task->max_allowed_cost < 0 ||
-        task->agent_id < 0 ||
-        task->agent_id >= data->agent_list->GetSize()) {
-      FinishConflictProbeTask(task, probe_pool,
-                              ConflictProbeResult::kInvalid, 0);
+    const int start_x = data->agent_list->start_x(task->agent_id);
+    const int start_y = data->agent_list->start_y(task->agent_id);
+    const int goal_x = data->agent_list->goal_x(task->agent_id);
+    const int goal_y = data->agent_list->goal_y(task->agent_id);
+    const int initial_f =
+        abs(goal_x - start_x) + abs(goal_y - start_y);
+    const bool start_restricted =
+        data->vertex_constraints_pool->IsVcRestricted(
+            task->vc_range.l, task->vc_range.r, 0, start_x, start_y) ||
+        data->corridor_constraints_pool->IsRestricted(
+            task->cc_range.l, task->cc_range.r, 0, start_x, start_y) ||
+        task->IsVertexRestricted(0, start_x, start_y);
+    if (!data->env->LocationVaild(start_x, start_y) ||
+        start_restricted || initial_f > task->max_allowed_cost) {
+      FinishConflictProbeTask(
+          task, probe_pool, ConflictProbeResult::kNoEqualCostPath, 0,
+          record_audit);
       frontier_nonempty = 0;
     } else {
-      const int start_x = data->agent_list->start_x(task->agent_id);
-      const int start_y = data->agent_list->start_y(task->agent_id);
-      const int goal_x = data->agent_list->goal_x(task->agent_id);
-      const int goal_y = data->agent_list->goal_y(task->agent_id);
-      const int initial_f =
-          abs(goal_x - start_x) + abs(goal_y - start_y);
-      const bool start_restricted =
-          data->vertex_constraints_pool->IsVcRestricted(
-              task->vc_range.l, task->vc_range.r, 0, start_x, start_y) ||
-          data->corridor_constraints_pool->IsRestricted(
-              task->cc_range.l, task->cc_range.r, 0, start_x, start_y) ||
-          task->IsVertexRestricted(0, start_x, start_y);
-      if (!data->env->LocationVaild(start_x, start_y) ||
-          start_restricted || initial_f > task->max_allowed_cost) {
-        FinishConflictProbeTask(
-            task, probe_pool, ConflictProbeResult::kNoEqualCostPath, 0);
-        frontier_nonempty = 0;
-      } else {
-        layer0[data->env->GetID(start_x, start_y)] = 1;
-        reachable_state_count = 1;
-      }
+      layer0[data->env->GetID(start_x, start_y)] = 1;
+      reachable_state_count = 1;
     }
   }
   __syncthreads();
@@ -2744,7 +3228,7 @@ __global__ void ExecuteConflictProbeBatch(
         FinishConflictProbeTask(
             task, probe_pool,
             ConflictProbeResult::kEqualCostPathExists,
-            reachable_state_count);
+            reachable_state_count, record_audit);
       }
       return;
     }
@@ -2752,7 +3236,7 @@ __global__ void ExecuteConflictProbeBatch(
       if (threadIdx.x == 0) {
         FinishConflictProbeTask(
             task, probe_pool, ConflictProbeResult::kNoEqualCostPath,
-            reachable_state_count);
+            reachable_state_count, record_audit);
       }
       return;
     }
@@ -2809,7 +3293,7 @@ __global__ void ExecuteConflictProbeBatch(
       if (threadIdx.x == 0) {
         FinishConflictProbeTask(
             task, probe_pool, ConflictProbeResult::kNoEqualCostPath,
-            reachable_state_count);
+            reachable_state_count, record_audit);
       }
       return;
     }
@@ -2872,6 +3356,61 @@ __global__ void ClassifyConflictProbeCandidates(
   }
 }
 
+// Adds corridor geometry to every classified conflict while both paths and
+// the preprocessed corridor topology remain device-resident. Safety interval
+// validation is deliberately deferred until after the joint reduction.
+__global__ void AnnotateCorridorConflictCandidates(
+    GPUCBSData *data, int current_node_id,
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    CorridorConflictCandidate *corridor_annotations,
+    bool classification_available, bool enable_pseudo_corridor) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+
+  const ConflictCandidate candidate =
+      candidate_pool->candidates[candidate_id];
+  CorridorConflictCandidate *annotation =
+      corridor_annotations + candidate_id;
+  DetectCorridorConflictForStandardCandidate(
+      data, current_node_id, candidate.agent1, candidate.agent2,
+      candidate.time, candidate.x1, candidate.y1, candidate.x2,
+      candidate.y2, candidate.type == ConflictCandidateType::kEdge,
+      annotation);
+  if (annotation->geometric_candidate == 0 && classification_available &&
+      enable_pseudo_corridor) {
+    DetectPseudoCorridorForCardinalEdge(
+        data, candidate,
+        probe_pool->candidate_classifications[candidate_id], annotation);
+    if (annotation->geometric_candidate == 0) {
+      PreparePseudoCorridorForCardinalVertex(
+          data, current_node_id, candidate,
+          probe_pool->candidate_classifications[candidate_id], annotation);
+    }
+  }
+  if (annotation->geometric_candidate == 0) return;
+
+  atomicAdd(&probe_pool->joint_geometric_candidate_count, 1u);
+  if (!classification_available) return;
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[candidate_id];
+  if (classification == ConflictCardinality::kCardinal) {
+    atomicAdd(&probe_pool->joint_geometric_cardinal_count, 1u);
+  } else if (classification == ConflictCardinality::kSemiCardinal) {
+    atomicAdd(&probe_pool->joint_geometric_semi_cardinal_count, 1u);
+  } else if (classification == ConflictCardinality::kNonCardinal) {
+    atomicAdd(&probe_pool->joint_geometric_non_cardinal_count, 1u);
+  }
+}
+
 __device__ unsigned long long ConflictCandidatePriorityKey(
     const ConflictCandidate &candidate,
     ConflictCardinality classification) {
@@ -2885,6 +3424,72 @@ __device__ unsigned long long ConflictCandidatePriorityKey(
       candidate.type == ConflictCandidateType::kVertex ? 0ULL : 1ULL;
   return (classification_key << 53) | (time_key << 33) |
          (type_key << 32) |
+         (static_cast<unsigned long long>(candidate.agent1) << 16) |
+         static_cast<unsigned long long>(candidate.agent2);
+}
+
+__device__ unsigned long long CorridorCandidateDeterministicKey(
+    const ConflictCandidate &candidate) {
+  // Independent corridor reasoning does not execute PC probes. Its verified
+  // pool therefore uses the original deterministic CBS order: earliest time,
+  // vertex before edge, then stable agent IDs.
+  const unsigned long long time_key =
+      static_cast<unsigned long long>(candidate.time);
+  const unsigned long long type_key =
+      candidate.type == ConflictCandidateType::kVertex ? 0ULL : 1ULL;
+  return (time_key << 33) | (type_key << 32) |
+         (static_cast<unsigned long long>(candidate.agent1) << 16) |
+         static_cast<unsigned long long>(candidate.agent2);
+}
+
+__device__ unsigned long long CorridorBenefitCostPriorityKey(
+    const ConflictCandidate &conflict,
+    const CorridorConflictCandidate &corridor) {
+  const unsigned int benefit =
+      static_cast<unsigned int>(max(1, corridor.predicted_benefit));
+  const unsigned int cost = static_cast<unsigned int>(
+      max(1, corridor.predicted_validation_cost));
+  const unsigned long long raw_ratio =
+      (static_cast<unsigned long long>(benefit) << 10) / cost;
+  const unsigned int ratio = static_cast<unsigned int>(
+      min(0xFFFFULL, raw_ratio));
+  const unsigned int inverse_ratio = 0xFFFFu - ratio;
+  const unsigned int cost_key = min(cost, 0x3FFFu);
+  const unsigned int time_key =
+      static_cast<unsigned int>(max(0, conflict.time)) & 0x1FFFu;
+  const unsigned int type_key =
+      conflict.type == ConflictCandidateType::kVertex ? 0u : 1u;
+  const unsigned int first_agent =
+      static_cast<unsigned int>(conflict.agent1) & 0x3FFu;
+  const unsigned int second_agent =
+      static_cast<unsigned int>(conflict.agent2) & 0x3FFu;
+  // Higher predicted benefit/cost wins. Ties prefer cheaper and earlier
+  // validation, then vertex conflicts and stable agent identifiers.
+  return (static_cast<unsigned long long>(inverse_ratio) << 48) |
+         (static_cast<unsigned long long>(cost_key) << 34) |
+         (static_cast<unsigned long long>(time_key) << 21) |
+         (static_cast<unsigned long long>(type_key) << 20) |
+         (static_cast<unsigned long long>(first_agent) << 10) |
+         static_cast<unsigned long long>(second_agent);
+}
+
+__device__ unsigned long long JointConflictCandidatePriorityKey(
+    const ConflictCandidate &candidate,
+    ConflictCardinality classification, bool geometric_candidate) {
+  // Lexicographic order:
+  //   1) cardinality (PC remains the dominant decision),
+  //   2) a candidate that can enter corridor safety validation,
+  //   3) time, vertex before edge, deterministic agent IDs.
+  const unsigned long long classification_key =
+      static_cast<unsigned long long>(classification);
+  const unsigned long long reasoning_key =
+      geometric_candidate ? 0ULL : 1ULL;
+  const unsigned long long time_key =
+      static_cast<unsigned long long>(candidate.time);
+  const unsigned long long type_key =
+      candidate.type == ConflictCandidateType::kVertex ? 0ULL : 1ULL;
+  return (classification_key << 62) | (reasoning_key << 61) |
+         (time_key << 40) | (type_key << 39) |
          (static_cast<unsigned long long>(candidate.agent1) << 16) |
          static_cast<unsigned long long>(candidate.agent2);
 }
@@ -2939,6 +3544,432 @@ __global__ void FinalizeBestConflictCandidate(
   }
 }
 
+__global__ void ReduceBestJointConflictCandidateKey(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[candidate_id];
+  if (classification == ConflictCardinality::kUnclassified) return;
+  const unsigned long long key = JointConflictCandidatePriorityKey(
+      candidate_pool->candidates[candidate_id], classification,
+      corridor_annotations[candidate_id].geometric_candidate != 0);
+  atomicMin(&probe_pool->joint_best_candidate_key, key);
+}
+
+__global__ void FinalizeBestJointConflictCandidate(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[candidate_id];
+  if (classification == ConflictCardinality::kUnclassified) return;
+  const unsigned long long key = JointConflictCandidatePriorityKey(
+      candidate_pool->candidates[candidate_id], classification,
+      corridor_annotations[candidate_id].geometric_candidate != 0);
+  if (key == probe_pool->joint_best_candidate_key) {
+    atomicMin(&probe_pool->joint_best_candidate_index, candidate_id);
+  }
+}
+
+__global__ void ReduceCorridorTopKCandidateKey(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    int rank, bool restrict_to_best_pc_class) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (rank < 0 || rank >= probe_pool->corridor_topk_requested ||
+      rank >= kMaxCorridorTopK ||
+      candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity)) {
+    return;
+  }
+  if (corridor_annotations[candidate_id].geometric_candidate == 0) {
+    return;
+  }
+  // A single physical corridor traversal can create several vertex/edge
+  // conflicts at different timesteps.  Once one representative has occupied
+  // an earlier Top-K rank, do not spend another validation slot on the same
+  // (corridor, unordered agent pair, normalized direction) group.
+  const unsigned long long canonical_key =
+      corridor_annotations[candidate_id].canonical_key;
+  if (canonical_key == ~0ULL) return;
+  for (int previous_rank = 0; previous_rank < rank; ++previous_rank) {
+    const unsigned int previous_index =
+        probe_pool->corridor_topk_candidate_indices[previous_rank];
+    if (previous_index == 0xFFFFFFFFu ||
+        previous_index >= stored_candidate_count) {
+      continue;
+    }
+    if (corridor_annotations[previous_index].canonical_key ==
+        canonical_key) {
+      return;
+    }
+  }
+  ConflictCardinality classification = ConflictCardinality::kCardinal;
+  if (restrict_to_best_pc_class) {
+    const unsigned int pc_index = probe_pool->best_candidate_index;
+    if (pc_index >= stored_candidate_count) return;
+    const ConflictCardinality best_classification =
+        probe_pool->candidate_classifications[pc_index];
+    classification =
+        probe_pool->candidate_classifications[candidate_id];
+    if (classification != best_classification ||
+        classification == ConflictCardinality::kUnclassified) {
+      return;
+    }
+  }
+  const unsigned long long key = CorridorBenefitCostPriorityKey(
+      candidate_pool->candidates[candidate_id],
+      corridor_annotations[candidate_id]);
+  if (rank > 0 &&
+      key <= probe_pool->corridor_topk_candidate_keys[rank - 1]) {
+    return;
+  }
+  atomicMin(&probe_pool->corridor_topk_candidate_keys[rank], key);
+}
+
+__global__ void FinalizeCorridorTopKCandidateIndex(
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    int rank, bool restrict_to_best_pc_class) {
+  const unsigned int candidate_id =
+      blockIdx.x * blockDim.x + threadIdx.x;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (rank < 0 || rank >= probe_pool->corridor_topk_requested ||
+      rank >= kMaxCorridorTopK ||
+      candidate_id >= stored_candidate_count ||
+      candidate_id >=
+          static_cast<unsigned int>(probe_pool->classification_capacity) ||
+      corridor_annotations[candidate_id].geometric_candidate == 0) {
+    return;
+  }
+  const unsigned long long canonical_key =
+      corridor_annotations[candidate_id].canonical_key;
+  if (canonical_key == ~0ULL) return;
+  for (int previous_rank = 0; previous_rank < rank; ++previous_rank) {
+    const unsigned int previous_index =
+        probe_pool->corridor_topk_candidate_indices[previous_rank];
+    if (previous_index == 0xFFFFFFFFu ||
+        previous_index >= stored_candidate_count) {
+      continue;
+    }
+    if (corridor_annotations[previous_index].canonical_key ==
+        canonical_key) {
+      return;
+    }
+  }
+  ConflictCardinality classification = ConflictCardinality::kCardinal;
+  if (restrict_to_best_pc_class) {
+    const unsigned int pc_index = probe_pool->best_candidate_index;
+    if (pc_index >= stored_candidate_count) return;
+    const ConflictCardinality best_classification =
+        probe_pool->candidate_classifications[pc_index];
+    classification = probe_pool->candidate_classifications[candidate_id];
+    if (classification != best_classification ||
+        classification == ConflictCardinality::kUnclassified) {
+      return;
+    }
+  }
+  const unsigned long long key = CorridorBenefitCostPriorityKey(
+      candidate_pool->candidates[candidate_id],
+      corridor_annotations[candidate_id]);
+  if (key == probe_pool->corridor_topk_candidate_keys[rank]) {
+    atomicMin(&probe_pool->corridor_topk_candidate_indices[rank],
+              candidate_id);
+  }
+}
+
+__global__ void FinalizeCorridorTopKCandidateCount(
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    bool adaptive_policy) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  unsigned int count = 0;
+  const int requested =
+      min(probe_pool->corridor_topk_requested, kMaxCorridorTopK);
+  for (int rank = 0; rank < requested; ++rank) {
+    if (probe_pool->corridor_topk_candidate_indices[rank] ==
+        0xFFFFFFFFu) {
+      break;
+    }
+    ++count;
+  }
+  probe_pool->corridor_topk_ranked_count = count;
+  if (count == 0) {
+    probe_pool->corridor_topk_candidate_count = 0;
+    probe_pool->corridor_topk_adaptive_skipped_count = 0;
+    probe_pool->corridor_topk_budget_skipped_count = 0;
+    probe_pool->corridor_topk_marginal_skipped_count = 0;
+    return;
+  }
+
+  // Fixed-K is a strict control: after the shared candidate generation,
+  // filtering, structural deduplication and benefit-cost ranking stages, it
+  // validates every retained rank up to min(K, N).  Only the adaptive policy
+  // is allowed to shorten this ranked prefix.
+  if (!adaptive_policy) {
+    probe_pool->corridor_topk_candidate_count = count;
+    probe_pool->corridor_topk_adaptive_skipped_count = 0;
+    probe_pool->corridor_topk_budget_skipped_count = 0;
+    probe_pool->corridor_topk_marginal_skipped_count = 0;
+    return;
+  }
+
+  const unsigned int first_index =
+      probe_pool->corridor_topk_candidate_indices[0];
+  const CorridorConflictCandidate first =
+      corridor_annotations[first_index];
+  const long long first_cost =
+      max(1, first.predicted_validation_cost);
+  const long long budget = max(3LL * first_cost, first_cost + 32LL);
+  const int minimum_keep = count > 1 && requested > 1 ? 2 : 1;
+  long long cumulative_cost = 0;
+  unsigned int effective_count = 0;
+  for (unsigned int rank = 0; rank < count; ++rank) {
+    const unsigned int candidate_index =
+        probe_pool->corridor_topk_candidate_indices[rank];
+    const CorridorConflictCandidate candidate =
+        corridor_annotations[candidate_index];
+    const long long candidate_cost =
+        max(1, candidate.predicted_validation_cost);
+    const bool marginal_ratio_too_low =
+        4LL * max(1, candidate.predicted_benefit) * first_cost <
+        static_cast<long long>(max(1, first.predicted_benefit)) *
+            candidate_cost;
+    if (rank >= static_cast<unsigned int>(minimum_keep)) {
+      const unsigned int skipped = count - rank;
+      if (cumulative_cost + candidate_cost > budget) {
+        probe_pool->corridor_topk_budget_skipped_count = skipped;
+        break;
+      }
+      if (marginal_ratio_too_low) {
+        probe_pool->corridor_topk_marginal_skipped_count = skipped;
+        break;
+      }
+    }
+    cumulative_cost += candidate_cost;
+    ++effective_count;
+  }
+  probe_pool->corridor_topk_candidate_count = effective_count;
+  probe_pool->corridor_topk_adaptive_skipped_count =
+      count - effective_count;
+}
+
+__global__ void MaterializeCorridorTopKCandidates(
+    const ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    CorridorConflictCandidate *topk_candidates) {
+  const int rank = blockIdx.x * blockDim.x + threadIdx.x;
+  if (rank >= probe_pool->corridor_topk_requested ||
+      rank >= kMaxCorridorTopK) {
+    return;
+  }
+  CorridorConflictCandidate candidate{};
+  candidate.valid = 0;
+  candidate.geometric_candidate = 0;
+  candidate.safe_interval_candidate = 0;
+  candidate.corridor_id = -1;
+  if (rank < static_cast<int>(
+                 probe_pool->corridor_topk_candidate_count)) {
+    const unsigned int candidate_index =
+        probe_pool->corridor_topk_candidate_indices[rank];
+    if (candidate_index <
+        static_cast<unsigned int>(
+            probe_pool->classification_capacity)) {
+      candidate = corridor_annotations[candidate_index];
+    }
+  }
+  topk_candidates[rank] = candidate;
+}
+
+__global__ void MaterializePseudoVertexTopKProbeTasks(
+    GPUCBSData *data, int current_node_id,
+    const CorridorConflictCandidate *topk_candidates,
+    int topk_count, ConflictProbeTaskPool *probe_pool) {
+  const int task_id = blockIdx.x * blockDim.x + threadIdx.x;
+  const int task_count = 4 * topk_count;
+  if (task_id >= task_count) return;
+
+  ConflictProbeTask task{};
+  task.max_allowed_cost = -1;
+  task.result = ConflictProbeResult::kInvalid;
+  task.audit_only = 0;
+  const int rank = task_id / 4;
+  const int layer_probe = task_id % 4;
+  const CorridorConflictCandidate candidate = topk_candidates[rank];
+  if (candidate.mdd_validation_pending == 0) {
+    probe_pool->tasks[task_id] = task;
+    return;
+  }
+
+  const int agent_index = layer_probe / 2;
+  const int time_offset = layer_probe % 2 == 0 ? -1 : 1;
+  const int conflict_time = candidate.traversal[0].exit_time;
+  const int query_time = conflict_time + time_offset;
+  const int agent_id = candidate.agent[agent_index];
+  const HLNode &node = data->hl_node_pool->GetData(current_node_id);
+  const Range path_range = data->agent_path_pool->GetData(
+      node.agent_path_range.l + agent_id);
+  if (query_time < 0 || query_time >= path_range.Length()) {
+    probe_pool->tasks[task_id] = task;
+    return;
+  }
+  int x;
+  int y;
+  GetPathLocation(data->path_pool, path_range, query_time, &x, &y);
+  const ConstraintRange base_constraints =
+      data->agent_constraint_range_pool->GetData(
+          node.agent_constraint_range.l + agent_id);
+  task.candidate_id = static_cast<unsigned int>(rank);
+  task.parent_hl_node_id = current_node_id;
+  task.branch = layer_probe;
+  task.agent_id = agent_id;
+  task.vc_range = base_constraints.vc;
+  task.ec_range = base_constraints.ec;
+  task.cc_range = base_constraints.cc;
+  task.original_path_cost = path_range.Length() - 1;
+  task.max_allowed_cost = task.original_path_cost;
+  task.time = query_time;
+  task.x1 = x;
+  task.y1 = y;
+  task.x2 = -1;
+  task.y2 = -1;
+  task.type = ConflictCandidateType::kVertex;
+  task.result = ConflictProbeResult::kPending;
+  task.low_level_node_entries = 0;
+  task.audit_only = 1;
+  probe_pool->tasks[task_id] = task;
+}
+
+__global__ void CertifyPseudoVertexTopKCandidates(
+    CorridorConflictCandidate *topk_candidates, int topk_count,
+    const ConflictProbeTaskPool *probe_pool) {
+  const int rank = blockIdx.x * blockDim.x + threadIdx.x;
+  if (rank >= topk_count) return;
+  CorridorConflictCandidate *candidate = topk_candidates + rank;
+  if (candidate->mdd_validation_pending == 0) return;
+
+  bool unique = true;
+  for (int probe = 0; probe < 4; ++probe) {
+    if (probe_pool->tasks[4 * rank + probe].result !=
+        ConflictProbeResult::kNoEqualCostPath) {
+      unique = false;
+      break;
+    }
+  }
+  candidate->mdd_validation_pending = 0;
+  candidate->valid = unique ? 1 : 0;
+  candidate->reject_reason =
+      unique ? CorridorRejectReason::kNone
+             : CorridorRejectReason::kMDDNotUnique;
+}
+
+__global__ void SelectValidatedCorridorTopKCandidate(
+    GPUCBSData *data,
+    const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *topk_candidates,
+    CorridorConflictCandidate *selected_candidate,
+    bool apply_corridor_pruning,
+    bool compare_against_pc) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  selected_candidate->valid = 0;
+  selected_candidate->geometric_candidate = 0;
+  selected_candidate->safe_interval_candidate = 0;
+  selected_candidate->corridor_id = -1;
+
+  const unsigned int count =
+      min(probe_pool->corridor_topk_candidate_count,
+          static_cast<unsigned int>(kMaxCorridorTopK));
+  unsigned int selected_rank = 0xFFFFFFFFu;
+  for (unsigned int rank = 0; rank < count; ++rank) {
+    if (topk_candidates[rank].valid != 0) {
+      selected_rank = rank;
+      break;
+    }
+  }
+  if (selected_rank == 0xFFFFFFFFu) {
+    // The ordinary PC candidate has already been applied. Count the
+    // zero-geometric-candidate case as a fallback as well, so this rate is
+    // defined over every CT node evaluated by the Top-K policy.
+    probe_pool->corridor_topk_standard_fallback = 1;
+    return;
+  }
+
+  const unsigned int selected_index =
+      probe_pool->corridor_topk_candidate_indices[selected_rank];
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  if (selected_index >= stored_candidate_count) {
+    probe_pool->corridor_topk_standard_fallback = 1;
+    return;
+  }
+  const ConflictCandidate conflict =
+      candidate_pool->candidates[selected_index];
+  *selected_candidate = topk_candidates[selected_rank];
+  probe_pool->corridor_topk_selected_candidate_index =
+      selected_index;
+  probe_pool->corridor_topk_selected_rank =
+      static_cast<int>(selected_rank) + 1;
+  probe_pool->corridor_topk_selected_time = conflict.time;
+  probe_pool->corridor_topk_selected_is_vertex =
+      conflict.type == ConflictCandidateType::kVertex ? 1 : 0;
+  probe_pool->corridor_topk_selected_subtype =
+      static_cast<int>(topk_candidates[selected_rank].subtype);
+  const unsigned int fallback_index =
+      compare_against_pc ? probe_pool->best_candidate_index
+                         : candidate_pool->selected_storage_index;
+  probe_pool->corridor_topk_selection_differs_from_pc =
+      selected_index == fallback_index ? 0 : 1;
+  probe_pool->corridor_topk_selection_applied = 1;
+  data->conflict[0] = conflict.agent1;
+  data->conflict[1] = conflict.agent2;
+  data->conflict[2] = conflict.time;
+  data->conflict[3] = conflict.x1;
+  data->conflict[4] = conflict.y1;
+  data->conflict[5] = conflict.x2;
+  data->conflict[6] = conflict.y2;
+  // A verified candidate can either materialize the two corridor macro
+  // constraints or, in screen-only configurations, select an ordinary CBS
+  // split without changing the search-space cover.
+  data->conflict_state =
+      apply_corridor_pruning
+          ? ConflictState::kCorridorConflict
+          : (conflict.type == ConflictCandidateType::kVertex
+                 ? ConflictState::kVertexConflict
+                 : ConflictState::kEdgeConflict);
+}
+
 __global__ void ApplyBestConflictCandidate(
     GPUCBSData *data, const ConflictCandidatePool *candidate_pool,
     ConflictProbeTaskPool *probe_pool, bool apply_prioritization) {
@@ -2976,6 +4007,59 @@ __global__ void ApplyBestConflictCandidate(
   probe_pool->selection_applied = 1;
   if (best_index == selected_index) return;
 
+  data->conflict[0] = candidate.agent1;
+  data->conflict[1] = candidate.agent2;
+  data->conflict[2] = candidate.time;
+  data->conflict[3] = candidate.x1;
+  data->conflict[4] = candidate.y1;
+  data->conflict[5] = candidate.x2;
+  data->conflict[6] = candidate.y2;
+  data->conflict_state =
+      candidate.type == ConflictCandidateType::kVertex
+          ? ConflictState::kVertexConflict
+          : ConflictState::kEdgeConflict;
+}
+
+__global__ void ApplyBestJointConflictCandidate(
+    GPUCBSData *data, const ConflictCandidatePool *candidate_pool,
+    ConflictProbeTaskPool *probe_pool,
+    const CorridorConflictCandidate *corridor_annotations,
+    bool apply_prioritization) {
+  if (blockIdx.x != 0 || threadIdx.x != 0) return;
+  const unsigned int stored_candidate_count =
+      min(candidate_pool->total_count,
+          static_cast<unsigned int>(candidate_pool->capacity));
+  const unsigned int joint_index =
+      probe_pool->joint_best_candidate_index;
+  const unsigned int pc_index = probe_pool->best_candidate_index;
+  const bool complete =
+      candidate_pool->total_count == stored_candidate_count &&
+      probe_pool->classified_candidate_count == stored_candidate_count &&
+      probe_pool->invalid_task_count == 0 &&
+      probe_pool->validation_error_count == 0;
+  if (!complete || candidate_pool->selected_candidate_present == 0 ||
+      joint_index >= stored_candidate_count ||
+      pc_index >= stored_candidate_count) {
+    return;
+  }
+
+  const ConflictCandidate candidate =
+      candidate_pool->candidates[joint_index];
+  const ConflictCardinality classification =
+      probe_pool->candidate_classifications[joint_index];
+  probe_pool->joint_best_candidate_classification =
+      static_cast<int>(classification);
+  probe_pool->joint_best_candidate_time = candidate.time;
+  probe_pool->joint_best_candidate_is_vertex =
+      candidate.type == ConflictCandidateType::kVertex ? 1 : 0;
+  probe_pool->joint_selection_decision_valid = 1;
+  probe_pool->joint_selection_differs_from_pc =
+      joint_index == pc_index ? 0 : 1;
+  probe_pool->joint_selected_geometric_candidate =
+      corridor_annotations[joint_index].geometric_candidate != 0 ? 1 : 0;
+  if (!apply_prioritization) return;
+
+  probe_pool->joint_selection_applied = 1;
   data->conflict[0] = candidate.agent1;
   data->conflict[1] = candidate.agent2;
   data->conflict[2] = candidate.time;
@@ -3098,9 +4182,20 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
   ConflictProbeTask *gpu_conflict_probe_tasks = nullptr;
   ConflictCardinality *gpu_conflict_probe_classifications = nullptr;
   unsigned char *gpu_conflict_probe_reachability = nullptr;
+  CorridorConflictCandidate *gpu_joint_corridor_annotations = nullptr;
+  CorridorConflictCandidate *gpu_corridor_topk_candidates = nullptr;
+  int *gpu_corridor_topk_probe_reachability = nullptr;
+  int *gpu_corridor_topk_earliest_arrival = nullptr;
+  int *gpu_corridor_topk_bypass_arrival = nullptr;
   ConflictProbeTaskPool cpu_conflict_probe_task_pool{};
   ConflictProbeTaskPool *gpu_conflict_probe_task_pool = nullptr;
   const int corridor_probe_cell_count = env_.dimx() * env_.dimy();
+  const bool enable_conflict_classification =
+      enable_conflict_candidate_enumeration_ &&
+      (!enable_corridor_topk_selection_ ||
+       corridor_topk_requires_pc_classification_ ||
+       enable_conflict_prioritization_ ||
+       enable_joint_candidate_selection_);
   if (enable_corridor_reasoning_) {
     CHECK(cudaMalloc(&gpu_corridor_candidate,
                      sizeof(CorridorConflictCandidate)));
@@ -3133,18 +4228,20 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                      &cpu_conflict_candidate_pool,
                      sizeof(ConflictCandidatePool),
                      cudaMemcpyHostToDevice));
-    CHECK(cudaMalloc(
-        &gpu_conflict_probe_tasks,
-        static_cast<size_t>(kConflictProbeTaskPoolCapacity) *
-            sizeof(ConflictProbeTask)));
-    CHECK(cudaMalloc(
-        &gpu_conflict_probe_classifications,
-        static_cast<size_t>(kConflictCandidatePoolCapacity) *
-            sizeof(ConflictCardinality)));
-    CHECK(cudaMalloc(
-        &gpu_conflict_probe_reachability,
-        static_cast<size_t>(kConflictProbeBatchCapacity) * 2 *
-            corridor_probe_cell_count * sizeof(unsigned char)));
+    if (enable_conflict_classification) {
+      CHECK(cudaMalloc(
+          &gpu_conflict_probe_tasks,
+          static_cast<size_t>(kConflictProbeTaskPoolCapacity) *
+              sizeof(ConflictProbeTask)));
+      CHECK(cudaMalloc(
+          &gpu_conflict_probe_classifications,
+          static_cast<size_t>(kConflictCandidatePoolCapacity) *
+              sizeof(ConflictCardinality)));
+      CHECK(cudaMalloc(
+          &gpu_conflict_probe_reachability,
+          static_cast<size_t>(kConflictProbeBatchCapacity) * 2 *
+              corridor_probe_cell_count * sizeof(unsigned char)));
+    }
     cpu_conflict_probe_task_pool.tasks = gpu_conflict_probe_tasks;
     cpu_conflict_probe_task_pool.candidate_classifications =
         gpu_conflict_probe_classifications;
@@ -3175,12 +4272,80 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     cpu_conflict_probe_task_pool.selection_decision_valid = 0;
     cpu_conflict_probe_task_pool.selection_differs_from_original = 0;
     cpu_conflict_probe_task_pool.selection_applied = 0;
+    cpu_conflict_probe_task_pool.joint_best_candidate_key = ~0ULL;
+    cpu_conflict_probe_task_pool.joint_best_candidate_index = 0xFFFFFFFFu;
+    cpu_conflict_probe_task_pool.joint_geometric_candidate_count = 0;
+    cpu_conflict_probe_task_pool.joint_geometric_cardinal_count = 0;
+    cpu_conflict_probe_task_pool.joint_geometric_semi_cardinal_count = 0;
+    cpu_conflict_probe_task_pool.joint_geometric_non_cardinal_count = 0;
+    cpu_conflict_probe_task_pool.joint_best_candidate_classification =
+        static_cast<int>(ConflictCardinality::kUnclassified);
+    cpu_conflict_probe_task_pool.joint_best_candidate_time = -1;
+    cpu_conflict_probe_task_pool.joint_best_candidate_is_vertex = 0;
+    cpu_conflict_probe_task_pool.joint_selection_decision_valid = 0;
+    cpu_conflict_probe_task_pool.joint_selection_differs_from_pc = 0;
+    cpu_conflict_probe_task_pool.joint_selected_geometric_candidate = 0;
+    cpu_conflict_probe_task_pool.joint_selection_applied = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_requested =
+        enable_corridor_topk_selection_
+            ? std::min(corridor_top_k_, kMaxCorridorTopK)
+            : 0;
+    cpu_conflict_probe_task_pool.corridor_topk_ranked_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_candidate_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_adaptive_skipped_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_budget_skipped_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_marginal_skipped_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_validated_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_safe_count = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_accepted_count = 0;
+    cpu_conflict_probe_task_pool
+        .corridor_topk_selected_candidate_index = 0xFFFFFFFFu;
+    cpu_conflict_probe_task_pool.corridor_topk_selected_rank = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_selected_time = -1;
+    cpu_conflict_probe_task_pool
+        .corridor_topk_selected_is_vertex = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_selected_subtype = -1;
+    cpu_conflict_probe_task_pool.corridor_topk_selection_applied = 0;
+    cpu_conflict_probe_task_pool
+        .corridor_topk_selection_differs_from_pc = 0;
+    cpu_conflict_probe_task_pool.corridor_topk_standard_fallback = 0;
+    for (int rank = 0; rank < kMaxCorridorTopK; ++rank) {
+      cpu_conflict_probe_task_pool
+          .corridor_topk_candidate_keys[rank] = ~0ULL;
+      cpu_conflict_probe_task_pool
+          .corridor_topk_candidate_indices[rank] = 0xFFFFFFFFu;
+    }
     CHECK(cudaMalloc(&gpu_conflict_probe_task_pool,
                      sizeof(ConflictProbeTaskPool)));
     CHECK(cudaMemcpy(gpu_conflict_probe_task_pool,
                      &cpu_conflict_probe_task_pool,
                      sizeof(ConflictProbeTaskPool),
                      cudaMemcpyHostToDevice));
+    if (enable_joint_candidate_selection_ ||
+        enable_corridor_topk_selection_) {
+      CHECK(cudaMalloc(
+          &gpu_joint_corridor_annotations,
+          static_cast<size_t>(kConflictCandidatePoolCapacity) *
+              sizeof(CorridorConflictCandidate)));
+    }
+    if (enable_corridor_topk_selection_) {
+      const int topk_capacity =
+          std::min(corridor_top_k_, kMaxCorridorTopK);
+      CHECK(cudaMalloc(
+          &gpu_corridor_topk_candidates,
+          static_cast<size_t>(topk_capacity) *
+              sizeof(CorridorConflictCandidate)));
+      CHECK(cudaMalloc(
+          &gpu_corridor_topk_probe_reachability,
+          static_cast<size_t>(topk_capacity) * 4 *
+              corridor_probe_cell_count * sizeof(int)));
+      CHECK(cudaMalloc(
+          &gpu_corridor_topk_earliest_arrival,
+          static_cast<size_t>(topk_capacity) * 2 * sizeof(int)));
+      CHECK(cudaMalloc(
+          &gpu_corridor_topk_bypass_arrival,
+          static_cast<size_t>(topk_capacity) * 2 * sizeof(int)));
+    }
   }
   HLSplitImpactCollector split_impact_collector;
   if (collect_diagnostics_) {
@@ -3242,8 +4407,16 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
       if (cpu_status == 1) {
         Statistics::GetInstance().AddHighLevelHeapPop();
         if (cpu_current_cost >= min_cost) {
-          Statistics::GetInstance().AddHighLevelHeapCostBoundClear();
-          ClearHeap<<<1, 1>>>(data);
+          // A heap minimum is not a global lower bound while GPU low-level
+          // replans are still in flight.  Such a task was spawned from a
+          // lower-cost parent and can later insert a child below min_cost.
+          // Drain all in-flight tasks before declaring the incumbent optimal.
+          // The node just popped is safe to discard because its own cost is
+          // already no smaller than the incumbent.
+          if (!cpu_is_have_work_task) {
+            Statistics::GetInstance().AddHighLevelHeapCostBoundClear();
+            ClearHeap<<<1, 1>>>(data);
+          }
           break;
         }
         Statistics::GetInstance().AddHighLevelConflictCheck();
@@ -3298,11 +4471,14 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               candidate_count, kConflictCandidatePoolCapacity);
           ResetConflictProbeTaskPool<<<1, 1>>>(
               gpu_conflict_candidate_pool,
-              gpu_conflict_probe_task_pool);
+              gpu_conflict_probe_task_pool,
+              enable_conflict_classification);
+          constexpr int kProbeTaskBlockSize = 256;
           const int expected_probe_task_count =
-              static_cast<int>(2 * stored_count);
+              enable_conflict_classification
+                  ? static_cast<int>(2 * stored_count)
+                  : 0;
           if (expected_probe_task_count > 0) {
-            constexpr int kProbeTaskBlockSize = 256;
             const int probe_task_block_count =
                 (expected_probe_task_count + kProbeTaskBlockSize - 1) /
                 kProbeTaskBlockSize;
@@ -3327,7 +4503,7 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                   data, gpu_conflict_probe_task_pool,
                   static_cast<unsigned int>(task_offset),
                   batch_task_count, env_.dimx(), env_.dimy(),
-                  gpu_conflict_probe_reachability);
+                  gpu_conflict_probe_reachability, 0u, true);
             }
             const int classification_block_count =
                 (static_cast<int>(stored_count) +
@@ -3345,10 +4521,115 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
                 classification_block_count, kProbeTaskBlockSize>>>(
                 gpu_conflict_candidate_pool,
                 gpu_conflict_probe_task_pool);
-            ApplyBestConflictCandidate<<<1, 1>>>(
-                data, gpu_conflict_candidate_pool,
-                gpu_conflict_probe_task_pool,
-                enable_conflict_prioritization_);
+          }
+          if (stored_count > 0) {
+            const int candidate_block_count =
+                (static_cast<int>(stored_count) +
+                 kProbeTaskBlockSize - 1) /
+                kProbeTaskBlockSize;
+            if (enable_joint_candidate_selection_ ||
+                enable_corridor_topk_selection_) {
+              AnnotateCorridorConflictCandidates<<<
+                  candidate_block_count, kProbeTaskBlockSize>>>(
+                  data, cpu_current_hl_node_id,
+                  gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations,
+                  enable_conflict_classification,
+                  enable_corridor_topk_selection_);
+            }
+            if (enable_joint_candidate_selection_) {
+              ReduceBestJointConflictCandidateKey<<<
+                  candidate_block_count, kProbeTaskBlockSize>>>(
+                  gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations);
+              FinalizeBestJointConflictCandidate<<<
+                  candidate_block_count, kProbeTaskBlockSize>>>(
+                  gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations);
+              // Preserve the independently computed PC decision for
+              // diagnostics, then let the joint policy choose the conflict
+              // that is written into the CBS split state.
+              ApplyBestConflictCandidate<<<1, 1>>>(
+                  data, gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool, false);
+              ApplyBestJointConflictCandidate<<<1, 1>>>(
+                  data, gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations,
+                  enable_conflict_prioritization_);
+            } else if (enable_corridor_topk_selection_) {
+              // The integrated mode keeps PC as its exact fallback and
+              // restricts the verified pool to the best PC class. The
+              // independent corridor mode skips PC probes and falls back to
+              // the original deterministic GACBS conflict.
+              if (enable_conflict_classification) {
+                ApplyBestConflictCandidate<<<1, 1>>>(
+                    data, gpu_conflict_candidate_pool,
+                    gpu_conflict_probe_task_pool,
+                    enable_conflict_prioritization_);
+              }
+              const int requested_top_k =
+                  std::min(corridor_top_k_, kMaxCorridorTopK);
+              for (int rank = 0; rank < requested_top_k; ++rank) {
+                ReduceCorridorTopKCandidateKey<<<
+                    candidate_block_count, kProbeTaskBlockSize>>>(
+                    gpu_conflict_candidate_pool,
+                    gpu_conflict_probe_task_pool,
+                    gpu_joint_corridor_annotations, rank,
+                    corridor_topk_requires_pc_classification_);
+                FinalizeCorridorTopKCandidateIndex<<<
+                    candidate_block_count, kProbeTaskBlockSize>>>(
+                    gpu_conflict_candidate_pool,
+                    gpu_conflict_probe_task_pool,
+                    gpu_joint_corridor_annotations, rank,
+                    corridor_topk_requires_pc_classification_);
+              }
+              FinalizeCorridorTopKCandidateCount<<<1, 1>>>(
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations,
+                  corridor_topk_policy_ == CorridorTopKPolicy::kAdaptive);
+              const int topk_materialize_block_count =
+                  (requested_top_k + kProbeTaskBlockSize - 1) /
+                  kProbeTaskBlockSize;
+              MaterializeCorridorTopKCandidates<<<
+                  topk_materialize_block_count,
+                  kProbeTaskBlockSize>>>(
+                  gpu_conflict_probe_task_pool,
+                  gpu_joint_corridor_annotations,
+                  gpu_corridor_topk_candidates);
+              if (enable_conflict_classification && requested_top_k > 0) {
+                const int pseudo_probe_task_count = 4 * requested_top_k;
+                const int pseudo_materialize_block_count =
+                    (pseudo_probe_task_count + kProbeTaskBlockSize - 1) /
+                    kProbeTaskBlockSize;
+                MaterializePseudoVertexTopKProbeTasks<<<
+                    pseudo_materialize_block_count,
+                    kProbeTaskBlockSize>>>(
+                    data, cpu_current_hl_node_id,
+                    gpu_corridor_topk_candidates, requested_top_k,
+                    gpu_conflict_probe_task_pool);
+                ExecuteConflictProbeBatch<<<
+                    pseudo_probe_task_count, kProbeTaskBlockSize>>>(
+                    data, gpu_conflict_probe_task_pool, 0u,
+                    pseudo_probe_task_count, env_.dimx(), env_.dimy(),
+                    gpu_conflict_probe_reachability,
+                    static_cast<unsigned int>(pseudo_probe_task_count),
+                    false);
+                CertifyPseudoVertexTopKCandidates<<<
+                    topk_materialize_block_count,
+                    kProbeTaskBlockSize>>>(
+                    gpu_corridor_topk_candidates, requested_top_k,
+                    gpu_conflict_probe_task_pool);
+              }
+            } else if (enable_conflict_classification) {
+              ApplyBestConflictCandidate<<<1, 1>>>(
+                  data, gpu_conflict_candidate_pool,
+                  gpu_conflict_probe_task_pool,
+                  enable_conflict_prioritization_);
+            }
           }
           CHECK(cudaMemcpy(&cpu_conflict_probe_task_pool,
                            gpu_conflict_probe_task_pool,
@@ -3395,7 +4676,44 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
               cpu_conflict_probe_task_pool
                       .selection_differs_from_original != 0,
               cpu_conflict_probe_task_pool.selection_applied != 0);
-          if (cpu_conflict_probe_task_pool.selection_applied != 0) {
+          if (enable_joint_candidate_selection_) {
+            Statistics::GetInstance().AddGACBSJointCandidateSelection(
+                cpu_current_hl_node_id,
+                cpu_conflict_probe_task_pool
+                    .joint_geometric_candidate_count,
+                cpu_conflict_probe_task_pool
+                    .joint_geometric_cardinal_count,
+                cpu_conflict_probe_task_pool
+                    .joint_geometric_semi_cardinal_count,
+                cpu_conflict_probe_task_pool
+                    .joint_geometric_non_cardinal_count,
+                cpu_conflict_probe_task_pool
+                    .joint_best_candidate_classification,
+                cpu_conflict_probe_task_pool
+                    .joint_best_candidate_time,
+                cpu_conflict_probe_task_pool
+                        .joint_best_candidate_is_vertex != 0,
+                cpu_conflict_probe_task_pool
+                        .joint_selection_decision_valid != 0,
+                cpu_conflict_probe_task_pool
+                        .joint_selection_differs_from_pc != 0,
+                cpu_conflict_probe_task_pool
+                        .joint_selected_geometric_candidate != 0,
+                cpu_conflict_probe_task_pool
+                        .joint_selection_applied != 0);
+          }
+          if (enable_joint_candidate_selection_ &&
+              cpu_conflict_probe_task_pool
+                      .joint_selection_applied != 0) {
+            cpu_first_conflict_time =
+                2 * cpu_conflict_probe_task_pool
+                        .joint_best_candidate_time +
+                (cpu_conflict_probe_task_pool
+                         .joint_best_candidate_is_vertex != 0
+                     ? 0
+                     : 1);
+          } else if (
+              cpu_conflict_probe_task_pool.selection_applied != 0) {
             cpu_first_conflict_time =
                 2 * cpu_conflict_probe_task_pool.best_candidate_time +
                 (cpu_conflict_probe_task_pool
@@ -3406,29 +4724,146 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
         }
         bool corridor_conflict_accepted = false;
         if (enable_corridor_reasoning_) {
-          DetectCorridorConflict<<<1, 1>>>(
-              data, cpu_current_hl_node_id, gpu_corridor_candidate);
-          ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
-              data, cpu_current_hl_node_id, gpu_corridor_candidate, false,
-              env_.dimx(), env_.dimy(), corridor_probe_cell_count,
-              gpu_corridor_probe_reachability, nullptr,
-              gpu_corridor_earliest_arrival);
-          ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
-              data, cpu_current_hl_node_id, gpu_corridor_candidate, true,
-              env_.dimx(), env_.dimy(), corridor_probe_cell_count,
-              gpu_corridor_probe_reachability,
-              gpu_corridor_earliest_arrival, gpu_corridor_bypass_arrival);
-          FinalizeCorridorConflict<<<1, 1>>>(
-              data, gpu_corridor_candidate, gpu_corridor_earliest_arrival,
-              gpu_corridor_bypass_arrival, enable_corridor_pruning_);
+          if (enable_corridor_topk_selection_) {
+            const int topk_candidate_count = static_cast<int>(
+                cpu_conflict_probe_task_pool
+                    .corridor_topk_candidate_count);
+            if (topk_candidate_count > 0) {
+              ProbeCorridorTravelTimes<<<
+                  2 * topk_candidate_count, BLOCK_DIM>>>(
+                  data, cpu_current_hl_node_id,
+                  gpu_corridor_topk_candidates,
+                  topk_candidate_count, false,
+                  env_.dimx(), env_.dimy(),
+                  corridor_probe_cell_count,
+                  gpu_corridor_topk_probe_reachability, nullptr,
+                  gpu_corridor_topk_earliest_arrival);
+              ProbeCorridorTravelTimes<<<
+                  2 * topk_candidate_count, BLOCK_DIM>>>(
+                  data, cpu_current_hl_node_id,
+                  gpu_corridor_topk_candidates,
+                  topk_candidate_count, true,
+                  env_.dimx(), env_.dimy(),
+                  corridor_probe_cell_count,
+                  gpu_corridor_topk_probe_reachability,
+                  gpu_corridor_topk_earliest_arrival,
+                  gpu_corridor_topk_bypass_arrival);
+              constexpr int kTopKFinalizeBlockSize = 32;
+              const int finalize_block_count =
+                  (topk_candidate_count +
+                   kTopKFinalizeBlockSize - 1) /
+                  kTopKFinalizeBlockSize;
+              FinalizeCorridorConflict<<<
+                  finalize_block_count,
+                  kTopKFinalizeBlockSize>>>(
+                  data, gpu_corridor_topk_candidates,
+                  topk_candidate_count,
+                  gpu_corridor_topk_earliest_arrival,
+                  gpu_corridor_topk_bypass_arrival, false,
+                  gpu_conflict_probe_task_pool);
+            }
+            SelectValidatedCorridorTopKCandidate<<<1, 1>>>(
+                data, gpu_conflict_candidate_pool,
+                gpu_conflict_probe_task_pool,
+                gpu_corridor_topk_candidates,
+                gpu_corridor_candidate,
+                enable_corridor_pruning_,
+                corridor_topk_requires_pc_classification_);
+          } else if (enable_joint_candidate_selection_) {
+            PrepareJointCorridorConflict<<<1, 1>>>(
+                data, cpu_current_hl_node_id,
+                gpu_conflict_probe_task_pool,
+                gpu_joint_corridor_annotations,
+                gpu_corridor_candidate);
+          } else {
+            DetectCorridorConflict<<<1, 1>>>(
+                data, cpu_current_hl_node_id, gpu_corridor_candidate);
+          }
+          if (!enable_corridor_topk_selection_) {
+            ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
+                data, cpu_current_hl_node_id,
+                gpu_corridor_candidate, 1, false,
+                env_.dimx(), env_.dimy(),
+                corridor_probe_cell_count,
+                gpu_corridor_probe_reachability, nullptr,
+                gpu_corridor_earliest_arrival);
+            ProbeCorridorTravelTimes<<<2, BLOCK_DIM>>>(
+                data, cpu_current_hl_node_id,
+                gpu_corridor_candidate, 1, true,
+                env_.dimx(), env_.dimy(),
+                corridor_probe_cell_count,
+                gpu_corridor_probe_reachability,
+                gpu_corridor_earliest_arrival,
+                gpu_corridor_bypass_arrival);
+            FinalizeCorridorConflict<<<1, 1>>>(
+                data, gpu_corridor_candidate, 1,
+                gpu_corridor_earliest_arrival,
+                gpu_corridor_bypass_arrival,
+                enable_corridor_pruning_, nullptr);
+          }
           CHECK(cudaMemcpy(&cpu_corridor_candidate, gpu_corridor_candidate,
                            sizeof(CorridorConflictCandidate),
                            cudaMemcpyDeviceToHost));
+          if (enable_corridor_topk_selection_) {
+            CHECK(cudaMemcpy(
+                &cpu_conflict_probe_task_pool,
+                gpu_conflict_probe_task_pool,
+                sizeof(ConflictProbeTaskPool),
+                cudaMemcpyDeviceToHost));
+          }
           corridor_conflict_accepted = cpu_corridor_candidate.valid != 0;
-          Statistics::GetInstance().AddCorridorReasoningAttempt(
-              cpu_corridor_candidate.geometric_candidate != 0,
-              cpu_corridor_candidate.safe_interval_candidate != 0,
-              corridor_conflict_accepted);
+          if (enable_corridor_topk_selection_) {
+            Statistics::GetInstance().AddCorridorReasoningBatch(
+                cpu_conflict_probe_task_pool
+                    .corridor_topk_ranked_count,
+                cpu_conflict_probe_task_pool
+                    .corridor_topk_ranked_count,
+                cpu_conflict_probe_task_pool
+                    .corridor_topk_safe_count,
+                cpu_conflict_probe_task_pool
+                    .corridor_topk_accepted_count);
+            Statistics::GetInstance()
+                .AddGACBSCorridorTopKValidation(
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_ranked_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_candidate_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_adaptive_skipped_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_budget_skipped_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_marginal_skipped_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_validated_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_safe_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_accepted_count,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_selected_rank,
+                    cpu_conflict_probe_task_pool
+                        .corridor_topk_selected_subtype,
+                    cpu_conflict_probe_task_pool
+                            .corridor_topk_selection_differs_from_pc != 0,
+                    cpu_conflict_probe_task_pool
+                            .corridor_topk_standard_fallback != 0);
+            if (cpu_conflict_probe_task_pool
+                    .corridor_topk_selection_applied != 0) {
+              cpu_first_conflict_time =
+                  2 * cpu_conflict_probe_task_pool
+                          .corridor_topk_selected_time +
+                  (cpu_conflict_probe_task_pool
+                           .corridor_topk_selected_is_vertex != 0
+                       ? 0
+                       : 1);
+            }
+          } else {
+            Statistics::GetInstance().AddCorridorReasoningAttempt(
+                cpu_corridor_candidate.geometric_candidate != 0,
+                cpu_corridor_candidate.safe_interval_candidate != 0,
+                corridor_conflict_accepted);
+          }
           if (corridor_conflict_accepted && collect_diagnostics_) {
             GACBSCorridorReasoningSample sample;
             sample.parent_node_id = cpu_current_hl_node_id;
@@ -3456,6 +4891,14 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
             Statistics::GetInstance().AddGACBSCorridorReasoningSample(
                 sample);
           }
+        }
+        if (enable_joint_candidate_selection_) {
+          Statistics::GetInstance().AddGACBSJointCorridorValidation(
+              cpu_current_hl_node_id,
+              cpu_conflict_probe_task_pool
+                      .joint_selected_geometric_candidate != 0,
+              cpu_corridor_candidate.safe_interval_candidate != 0,
+              corridor_conflict_accepted);
         }
         cudaEventRecord(end, 0);
         cudaEventSynchronize(end);
@@ -3595,10 +5038,25 @@ bool GPUCBS::CoreSearch(const std::vector<Agent>& agents,
     CHECK(cudaFree(gpu_corridor_bypass_arrival));
   }
   if (gpu_conflict_candidate_pool != nullptr) {
-    CHECK(cudaFree(gpu_conflict_probe_reachability));
-    CHECK(cudaFree(gpu_conflict_probe_classifications));
+    if (gpu_joint_corridor_annotations != nullptr) {
+      CHECK(cudaFree(gpu_joint_corridor_annotations));
+    }
+    if (gpu_corridor_topk_candidates != nullptr) {
+      CHECK(cudaFree(gpu_corridor_topk_bypass_arrival));
+      CHECK(cudaFree(gpu_corridor_topk_earliest_arrival));
+      CHECK(cudaFree(gpu_corridor_topk_probe_reachability));
+      CHECK(cudaFree(gpu_corridor_topk_candidates));
+    }
+    if (gpu_conflict_probe_reachability != nullptr) {
+      CHECK(cudaFree(gpu_conflict_probe_reachability));
+    }
+    if (gpu_conflict_probe_classifications != nullptr) {
+      CHECK(cudaFree(gpu_conflict_probe_classifications));
+    }
     CHECK(cudaFree(gpu_conflict_probe_task_pool));
-    CHECK(cudaFree(gpu_conflict_probe_tasks));
+    if (gpu_conflict_probe_tasks != nullptr) {
+      CHECK(cudaFree(gpu_conflict_probe_tasks));
+    }
     CHECK(cudaFree(gpu_conflict_candidate_pool));
     CHECK(cudaFree(gpu_conflict_candidates));
   }

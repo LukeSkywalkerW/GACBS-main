@@ -1,0 +1,10 @@
+map:
+  dimensions: [2, 3]
+  obstacles: []
+agents:
+  - name: agent0
+    start: [0, 0]
+    goal: [0, 1]
+  - name: agent1
+    start: [0, 1]
+    goal: [0, 0]

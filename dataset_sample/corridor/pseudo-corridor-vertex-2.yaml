@@ -1,0 +1,16 @@
+benchmark:
+  source: synthetic GACBS pseudo-corridor regression
+  map: open-pseudo-corridor-vertex
+  scenario_type: cardinal-vertex-opposite-traversal
+  scenario_id: 1
+  agent_count: 2
+map:
+  dimensions: [5, 9]
+  obstacles: []
+agents:
+  - name: agent0
+    start: [2, 1]
+    goal: [2, 7]
+  - name: agent1
+    start: [2, 7]
+    goal: [2, 1]

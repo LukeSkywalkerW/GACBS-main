@@ -1,0 +1,16 @@
+benchmark:
+  source: synthetic GACBS non-corridor fallback regression
+  map: open-perpendicular-crossing
+  scenario_type: cardinal-vertex-perpendicular
+  scenario_id: 1
+  agent_count: 2
+map:
+  dimensions: [5, 5]
+  obstacles: []
+agents:
+  - name: agent0
+    start: [2, 0]
+    goal: [2, 4]
+  - name: agent1
+    start: [0, 2]
+    goal: [4, 2]

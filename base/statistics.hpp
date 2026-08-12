@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -74,6 +75,12 @@ struct GACBSCorridorReasoningSample {
 struct GACBSConflictCandidateEnumeration {
   bool enabled = false;
   bool prioritization_enabled = false;
+  bool joint_selection_enabled = false;
+  bool corridor_topk_enabled = false;
+  bool legacy_gacbs_baseline = false;
+  bool baseline_feature_flags_clear = false;
+  std::string corridor_topk_policy = "none";
+  int corridor_topk_requested = 0;
   std::uint64_t pool_capacity = 0;
   std::uint64_t enumeration_runs = 0;
   std::uint64_t candidates_total = 0;
@@ -126,6 +133,45 @@ struct GACBSConflictCandidateEnumeration {
   std::uint64_t best_candidate_cardinal = 0;
   std::uint64_t best_candidate_semi_cardinal = 0;
   std::uint64_t best_candidate_non_cardinal = 0;
+  std::uint64_t joint_nodes_evaluated = 0;
+  std::uint64_t joint_geometric_candidates = 0;
+  std::uint64_t joint_nodes_with_geometric_candidates = 0;
+  std::uint64_t joint_geometric_cardinal_candidates = 0;
+  std::uint64_t joint_geometric_semi_cardinal_candidates = 0;
+  std::uint64_t joint_geometric_non_cardinal_candidates = 0;
+  std::uint64_t joint_selection_decisions = 0;
+  std::uint64_t joint_selection_applied = 0;
+  std::uint64_t joint_selection_differs_from_pc = 0;
+  std::uint64_t joint_selected_geometric_candidates = 0;
+  std::uint64_t joint_selected_geometry_validations = 0;
+  std::uint64_t joint_selected_safe_interval_candidates = 0;
+  std::uint64_t joint_selected_corridor_accepted = 0;
+  std::uint64_t joint_selected_geometry_standard_fallbacks = 0;
+  std::uint64_t joint_selected_cardinal = 0;
+  std::uint64_t joint_selected_semi_cardinal = 0;
+  std::uint64_t joint_selected_non_cardinal = 0;
+  std::uint64_t corridor_topk_nodes_evaluated = 0;
+  std::uint64_t corridor_topk_candidates_ranked = 0;
+  std::uint64_t corridor_topk_candidates_selected = 0;
+  std::uint64_t corridor_topk_adaptive_candidates_skipped = 0;
+  std::uint64_t corridor_topk_adaptive_nodes_truncated = 0;
+  std::uint64_t corridor_topk_budget_candidates_skipped = 0;
+  std::uint64_t corridor_topk_budget_nodes_truncated = 0;
+  std::uint64_t corridor_topk_marginal_candidates_skipped = 0;
+  std::uint64_t corridor_topk_marginal_nodes_truncated = 0;
+  std::uint64_t corridor_topk_effective_k_sum = 0;
+  std::uint64_t corridor_topk_effective_k_max = 0;
+  std::uint64_t corridor_topk_candidates_validated = 0;
+  std::uint64_t corridor_topk_safe_candidates = 0;
+  std::uint64_t corridor_topk_accepted_candidates = 0;
+  std::uint64_t corridor_topk_nodes_with_acceptance = 0;
+  std::uint64_t corridor_topk_selected_standard = 0;
+  std::uint64_t corridor_topk_selected_start_inside = 0;
+  std::uint64_t corridor_topk_selected_pseudo = 0;
+  std::uint64_t corridor_topk_standard_fallbacks = 0;
+  std::uint64_t corridor_topk_selection_differs_from_pc = 0;
+  std::uint64_t corridor_topk_selected_rank_sum = 0;
+  std::uint64_t corridor_topk_selected_rank_max = 0;
   std::uint64_t candidate_count_bucket_2_to_4 = 0;
   std::uint64_t candidate_count_bucket_5_to_8 = 0;
   std::uint64_t candidate_count_bucket_9_to_16 = 0;
@@ -164,6 +210,20 @@ struct GACBSConflictCandidateSample {
   bool pc_selection_decision_valid = false;
   bool pc_selection_differs_from_original = false;
   bool pc_selection_applied = false;
+  std::uint64_t joint_geometric_candidate_count = 0;
+  std::uint64_t joint_geometric_cardinal_count = 0;
+  std::uint64_t joint_geometric_semi_cardinal_count = 0;
+  std::uint64_t joint_geometric_non_cardinal_count = 0;
+  int joint_best_candidate_classification = -1;
+  int joint_best_candidate_time = -1;
+  bool joint_best_candidate_is_vertex = false;
+  bool joint_selection_decision_valid = false;
+  bool joint_selection_differs_from_pc = false;
+  bool joint_selected_geometric_candidate = false;
+  bool joint_selection_applied = false;
+  bool joint_safe_interval_candidate = false;
+  bool joint_corridor_accepted = false;
+  bool joint_standard_fallback = false;
 };
 
 class Statistics {
@@ -285,6 +345,18 @@ class Statistics {
       ++corridor_reasoning_safe_interval_candidate_count_;
     }
     if (accepted) ++corridor_reasoning_accepted_count_;
+  }
+  void AddCorridorReasoningBatch(
+      std::uint64_t attempts,
+      std::uint64_t geometric_candidates,
+      std::uint64_t safe_interval_candidates,
+      std::uint64_t accepted) {
+    corridor_reasoning_attempt_count_ += attempts;
+    corridor_reasoning_geometric_candidate_count_ +=
+        geometric_candidates;
+    corridor_reasoning_safe_interval_candidate_count_ +=
+        safe_interval_candidates;
+    corridor_reasoning_accepted_count_ += accepted;
   }
   void AddHighLevelChildrenCreated(std::uint64_t count) {
     high_level_children_created_count_ += count;
@@ -414,6 +486,26 @@ class Statistics {
         enabled && prioritization_enabled;
     gacbs_conflict_candidate_enumeration_.pool_capacity =
         enabled ? pool_capacity : 0;
+  }
+  void SetGACBSJointCandidateSelectionEnabled(bool enabled) {
+    gacbs_conflict_candidate_enumeration_.joint_selection_enabled =
+        enabled;
+  }
+  void SetGACBSCorridorTopKEnabled(bool enabled, int requested,
+                                   bool adaptive_policy) {
+    gacbs_conflict_candidate_enumeration_.corridor_topk_enabled =
+        enabled;
+    gacbs_conflict_candidate_enumeration_.corridor_topk_requested =
+        enabled ? requested : 0;
+    gacbs_conflict_candidate_enumeration_.corridor_topk_policy =
+        enabled ? (adaptive_policy ? "adaptive" : "fixed") : "none";
+  }
+  void SetGACBSBaselineAudit(bool legacy_gacbs_baseline,
+                             bool feature_flags_clear) {
+    gacbs_conflict_candidate_enumeration_.legacy_gacbs_baseline =
+        legacy_gacbs_baseline;
+    gacbs_conflict_candidate_enumeration_.baseline_feature_flags_clear =
+        feature_flags_clear;
   }
   void AddGACBSConflictCandidateEnumeration(
       int high_level_node_id, int selected_conflict_time,
@@ -613,6 +705,175 @@ class Statistics {
               pc_selection_decision_valid,
               pc_selection_differs_from_original,
               pc_selection_applied});
+    }
+  }
+
+  void AddGACBSJointCandidateSelection(
+      int high_level_node_id,
+      std::uint64_t geometric_candidate_count,
+      std::uint64_t geometric_cardinal_count,
+      std::uint64_t geometric_semi_cardinal_count,
+      std::uint64_t geometric_non_cardinal_count,
+      int best_candidate_classification,
+      int best_candidate_time,
+      bool best_candidate_is_vertex,
+      bool selection_decision_valid,
+      bool selection_differs_from_pc,
+      bool selected_geometric_candidate,
+      bool selection_applied) {
+    GACBSConflictCandidateEnumeration& audit =
+        gacbs_conflict_candidate_enumeration_;
+    ++audit.joint_nodes_evaluated;
+    audit.joint_geometric_candidates += geometric_candidate_count;
+    audit.joint_geometric_cardinal_candidates +=
+        geometric_cardinal_count;
+    audit.joint_geometric_semi_cardinal_candidates +=
+        geometric_semi_cardinal_count;
+    audit.joint_geometric_non_cardinal_candidates +=
+        geometric_non_cardinal_count;
+    if (geometric_candidate_count > 0) {
+      ++audit.joint_nodes_with_geometric_candidates;
+    }
+    if (selection_decision_valid) {
+      ++audit.joint_selection_decisions;
+      if (selection_differs_from_pc) {
+        ++audit.joint_selection_differs_from_pc;
+      }
+      if (selected_geometric_candidate) {
+        ++audit.joint_selected_geometric_candidates;
+      }
+      if (best_candidate_classification == 0) {
+        ++audit.joint_selected_cardinal;
+      } else if (best_candidate_classification == 1) {
+        ++audit.joint_selected_semi_cardinal;
+      } else if (best_candidate_classification == 2) {
+        ++audit.joint_selected_non_cardinal;
+      }
+    }
+    if (selection_applied) {
+      ++audit.joint_selection_applied;
+    }
+
+    if (!gacbs_conflict_candidate_samples_.empty()) {
+      GACBSConflictCandidateSample& sample =
+          gacbs_conflict_candidate_samples_.back();
+      if (sample.high_level_node_id == high_level_node_id) {
+        sample.joint_geometric_candidate_count =
+            geometric_candidate_count;
+        sample.joint_geometric_cardinal_count =
+            geometric_cardinal_count;
+        sample.joint_geometric_semi_cardinal_count =
+            geometric_semi_cardinal_count;
+        sample.joint_geometric_non_cardinal_count =
+            geometric_non_cardinal_count;
+        sample.joint_best_candidate_classification =
+            best_candidate_classification;
+        sample.joint_best_candidate_time = best_candidate_time;
+        sample.joint_best_candidate_is_vertex =
+            best_candidate_is_vertex;
+        sample.joint_selection_decision_valid =
+            selection_decision_valid;
+        sample.joint_selection_differs_from_pc =
+            selection_differs_from_pc;
+        sample.joint_selected_geometric_candidate =
+            selected_geometric_candidate;
+        sample.joint_selection_applied = selection_applied;
+      }
+    }
+  }
+
+  void AddGACBSJointCorridorValidation(
+      int high_level_node_id,
+      bool selected_geometric_candidate,
+      bool safe_interval_candidate,
+      bool corridor_accepted) {
+    GACBSConflictCandidateEnumeration& audit =
+        gacbs_conflict_candidate_enumeration_;
+    if (selected_geometric_candidate) {
+      ++audit.joint_selected_geometry_validations;
+      if (safe_interval_candidate) {
+        ++audit.joint_selected_safe_interval_candidates;
+      }
+      if (corridor_accepted) {
+        ++audit.joint_selected_corridor_accepted;
+      } else {
+        ++audit.joint_selected_geometry_standard_fallbacks;
+      }
+    }
+
+    if (!gacbs_conflict_candidate_samples_.empty()) {
+      GACBSConflictCandidateSample& sample =
+          gacbs_conflict_candidate_samples_.back();
+      if (sample.high_level_node_id == high_level_node_id) {
+        sample.joint_safe_interval_candidate =
+            safe_interval_candidate;
+        sample.joint_corridor_accepted = corridor_accepted;
+        sample.joint_standard_fallback =
+            selected_geometric_candidate && !corridor_accepted;
+      }
+    }
+  }
+
+  void AddGACBSCorridorTopKValidation(
+      std::uint64_t ranked_candidates,
+      std::uint64_t selected_candidates,
+      std::uint64_t adaptive_candidates_skipped,
+      std::uint64_t budget_candidates_skipped,
+      std::uint64_t marginal_candidates_skipped,
+      std::uint64_t validated_candidates,
+      std::uint64_t safe_candidates,
+      std::uint64_t accepted_candidates,
+      int selected_rank,
+      int selected_subtype,
+      bool selection_differs_from_pc,
+      bool standard_fallback) {
+    GACBSConflictCandidateEnumeration& audit =
+        gacbs_conflict_candidate_enumeration_;
+    ++audit.corridor_topk_nodes_evaluated;
+    audit.corridor_topk_candidates_ranked += ranked_candidates;
+    audit.corridor_topk_candidates_selected += selected_candidates;
+    audit.corridor_topk_adaptive_candidates_skipped +=
+        adaptive_candidates_skipped;
+    audit.corridor_topk_budget_candidates_skipped +=
+        budget_candidates_skipped;
+    audit.corridor_topk_marginal_candidates_skipped +=
+        marginal_candidates_skipped;
+    audit.corridor_topk_effective_k_sum += selected_candidates;
+    audit.corridor_topk_effective_k_max =
+        std::max(audit.corridor_topk_effective_k_max,
+                 selected_candidates);
+    if (adaptive_candidates_skipped > 0) {
+      ++audit.corridor_topk_adaptive_nodes_truncated;
+    }
+    if (budget_candidates_skipped > 0) {
+      ++audit.corridor_topk_budget_nodes_truncated;
+    }
+    if (marginal_candidates_skipped > 0) {
+      ++audit.corridor_topk_marginal_nodes_truncated;
+    }
+    audit.corridor_topk_candidates_validated += validated_candidates;
+    audit.corridor_topk_safe_candidates += safe_candidates;
+    audit.corridor_topk_accepted_candidates += accepted_candidates;
+    if (selected_rank > 0) {
+      ++audit.corridor_topk_nodes_with_acceptance;
+      audit.corridor_topk_selected_rank_sum +=
+          static_cast<std::uint64_t>(selected_rank);
+      audit.corridor_topk_selected_rank_max =
+          std::max(audit.corridor_topk_selected_rank_max,
+                   static_cast<std::uint64_t>(selected_rank));
+      if (selected_subtype == 0) {
+        ++audit.corridor_topk_selected_standard;
+      } else if (selected_subtype == 1) {
+        ++audit.corridor_topk_selected_start_inside;
+      } else if (selected_subtype == 2) {
+        ++audit.corridor_topk_selected_pseudo;
+      }
+    }
+    if (selection_differs_from_pc) {
+      ++audit.corridor_topk_selection_differs_from_pc;
+    }
+    if (standard_fallback) {
+      ++audit.corridor_topk_standard_fallbacks;
     }
   }
 

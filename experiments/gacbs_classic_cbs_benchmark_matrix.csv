@@ -1,0 +1,9 @@
+map,topology,scenario_type,agent_counts,scenario_ids,instances_per_map,status
+random-32-32-20,random-obstacle,random,"20;30;40;50;60;70",01-25,150,present
+empty-32-32,open-grid,random,"30;50;70;90;110;130",01-25,150,to-acquire
+warehouse-10-20-10-2-1,warehouse-corridor,random,"30;50;70;90;110;130",01-25,150,present
+den520d,game-map,random,"40;60;80;100;120;140",01-25,150,to-acquire
+room-64-64-8,rooms-and-doorways,random,"15;20;25;30;35;40",01-25,150,to-acquire
+maze-128-128-1,single-width-maze,random,"3;6;9;12;15;18",01-25,150,to-acquire
+Paris_1_256,city-map,random,"30;60;90;120;150;180",01-25,150,present
+brc202d,game-map,random,"20;30;40;50;60;70",01-25,150,to-acquire

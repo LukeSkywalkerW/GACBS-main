@@ -107,7 +107,9 @@ The executable supports these algorithms:
 - `cbs_ta`: libMultiRobotPlanning CBS with optimal task assignment.
 - `ecbs_ta`: libMultiRobotPlanning ECBS with optimal task assignment.
 - `sipp`: prioritized planning using SIPP.
-- `simple_cbs`: the small in-repository CPU CBS adapter.
+- `cpu_cbs`: serial standard CBS following Algorithm 1 of the GACBS paper. It
+  uses the repository's public MAPF types and a time-space A* low-level search,
+  without GACBS's GPU/parallel scheduling.
 - `cbsh2`: CBSH2-RTC from `D:/projects/CBSH2-RTC-main` with the original default RTC settings.
 - `cbsh2_sipp`: CBSH2-RTC with SIPP as its low-level single-agent solver.
 - `cbsh2_basic`: the basic CBS configuration from the CBSH2-RTC codebase.
@@ -237,6 +239,42 @@ to `corridor_reasoning_samples` in the diagnostics YAML. A bypass arrival of
 `-1` means that no bypass reached the endpoint within the comparison horizon;
 the range bound is then determined by the other agent's arrival plus the
 corridor length.
+
+`gacbs_pc_corridor_topk` exposes the candidate-count policy explicitly:
+
+```powershell
+.\build_pc_corridor\Release\main.exe `
+  --input .\dataset_sample\corridor\adaptive-topk-four-pairs-8.yaml `
+  --output .\topk-solution.yaml `
+  --algorithm gacbs_pc_corridor_topk `
+  --gacbs-corridor-top-k 8 `
+  --gacbs-corridor-topk-policy fixed `
+  --gacbs-diagnostics .\topk-diagnostics.yaml
+```
+
+`fixed` validates every ranked candidate up to the requested K and never
+applies the adaptive budget or marginal-gain cutoffs. `adaptive` first ranks
+the same bounded candidate set, then may reduce the effective K using those
+cutoffs. The diagnostics report the policy, ranked and selected counts, and
+separate budget and marginal truncation counts. Supplying the policy option to
+an algorithm other than `gacbs_pc_corridor_topk` is rejected.
+
+For `gacbs`, `baseline_path_verified` is true only when all PC, corridor, and
+Top-K feature flags are disabled and their measured run-time activity is zero.
+This is a feature-isolation audit of the project baseline; it does not claim
+binary identity with an external upstream build.
+
+The staged fixed/adaptive experiment is run with:
+
+```powershell
+.\scripts\run_gacbs_fixed_adaptive_study.ps1 -Resume
+```
+
+It performs a synthetic semantic preflight, then 200 pilot runs
+(20 stratified dense200 instances x 2 seeds x 5 modes). Only after the pilot
+passes cost-consistency, baseline-isolation, strict-fixed, policy-label, and
+failure/OOM gates does it launch the 1,200 new dense200 runs for `gacbs`,
+fixed K=1, and fixed K=8.
 
 For multi-map funnel screening and ablation, run:
 
